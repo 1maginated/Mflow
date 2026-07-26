@@ -147,29 +147,37 @@ def safe(fn, *args, **kwargs):
 def probe_python(exe):
     try:
         r = subprocess.run(
-            [exe, "-c", "import sys; print(sys.version.split()[0]); print(sys.executable)"],
+            [exe, "-c", "import sys, platform; print(sys.version.split()[0]); "
+                        "print(sys.executable); print(platform.machine())"],
             capture_output=True, text=True, timeout=8
         )
         if r.returncode == 0:
             lines = r.stdout.strip().splitlines()
             if len(lines) >= 2:
                 ver, real_exe = lines[0], lines[1]
+                arch = lines[2] if len(lines) >= 3 else "?"
                 maj, minor = int(ver.split(".")[0]), int(ver.split(".")[1])
                 if maj == 3 and minor >= 9:
-                    return real_exe, ver
+                    return real_exe, ver, arch
     except Exception:
         pass
-    return None, None
+    return None, None, None
 
 def find_all_pythons():
-    seen = {}  # exe -> version
+    seen = {}  # exe -> (version, arch)
 
     def add(exe):
-        real, ver = probe_python(exe)
+        real, ver, arch = probe_python(exe)
         if real and real not in seen:
-            seen[real] = ver
+            seen[real] = (ver, arch)
+            log(f"candidate: {real}  python={ver}  arch={arch}", "probe")
 
-    # Current interpreter first
+    # Current interpreter first — if the user launched install.py with a
+    # specific interpreter on purpose (e.g. `python3-intel64 install.py` on
+    # a Mac where the default `python3` is a different, non-working
+    # architecture build), this guarantees that exact one is seen and wins
+    # any version tie in pick_best() below, since dict insertion order is
+    # preserved and sorted() is stable.
     add(sys.executable)
 
     if PLAT == "Windows":
@@ -189,21 +197,46 @@ def find_all_pythons():
             exe = shutil.which(name)
             if exe: add(exe)
     else:
-        for name in ("python3", "python3.12", "python3.11", "python3.10", "python3.9", "python"):
+        # Fixed common names first (fast path, catches the overwhelming majority)
+        for name in ("python3", "python3.13", "python3.12", "python3.11", "python3.10", "python3.9", "python"):
             exe = shutil.which(name)
             if exe: add(exe)
+        # Then widen the net: scan every directory on PATH for any OTHER
+        # python3* executable. A fixed name list can never guess something
+        # like `python3-intel64` — a real, non-standard interpreter name
+        # seen in the wild on Apple Silicon Macs (an Intel-only build kept
+        # alongside the native arm64 python3, e.g. for extensions that only
+        # ship x86_64 wheels). probe_python() already rejects anything that
+        # isn't actually a working Python 3.9+ interpreter (a script like
+        # python3-config just fails the subprocess probe harmlessly), so
+        # this can't pick up false positives — only names are widened, not
+        # what counts as "valid."
+        for pdir in os.environ.get("PATH", "").split(os.pathsep):
+            if not pdir or not os.path.isdir(pdir):
+                continue
+            entries, err = safe(os.listdir, pdir)
+            if err:
+                continue
+            for fname in entries:
+                if fname.startswith("python3") and fname not in (
+                        "python3", "python3.13", "python3.12", "python3.11",
+                        "python3.10", "python3.9"):
+                    add(os.path.join(pdir, fname))
 
     # Filter Microsoft Store stubs
     return {
-        exe: ver for exe, ver in seen.items()
+        exe: va for exe, va in seen.items()
         if "WindowsApps" not in exe and "PythonSoftwareFoundation" not in exe
     }
 
 def pick_best(pythons):
     def key(item):
-        try: return tuple(int(x) for x in item[1].split(".")[:3])
-        except: return (0, 0, 0)
-    return sorted(pythons.items(), key=key, reverse=True)[0] if pythons else (sys.executable, PY_VER)
+        try: return tuple(int(x) for x in item[1][0].split(".")[:3])
+        except Exception: return (0, 0, 0)
+    if not pythons:
+        return sys.executable, PY_VER, platform.machine()
+    exe, (ver, arch) = sorted(pythons.items(), key=key, reverse=True)[0]
+    return exe, ver, arch
 
 # -- pip install ----------------------------------------------------------------
 def pip_install(python_exe, pkg, extra_args=None):
@@ -346,11 +379,35 @@ def main():
         print("  No Python 3.9+ found. Install from https://www.python.org")
         input("\nPress Enter to close..."); return
 
-    python_exe, python_ver = pick_best(pythons)
-    print(f"  Found {len(pythons)} installation(s):")
-    for exe, ver in sorted(pythons.items(), key=lambda x: x[1], reverse=True):
+    python_exe, python_ver, python_arch = pick_best(pythons)
+    host_arch = platform.machine()
+    print(f"  Found {len(pythons)} installation(s):  (host machine arch: {host_arch})")
+    for exe, (ver, arch) in sorted(pythons.items(), key=lambda x: x[1][0], reverse=True):
         mark = " < selected" if exe == python_exe else ""
-        print(f"    {ver}  {exe}{mark}")
+        arch_flag = "  [ARCH MISMATCH vs host]" if arch != host_arch else ""
+        print(f"    {ver}  ({arch})  {exe}{mark}{arch_flag}")
+    if python_arch != host_arch:
+        log(f"Auto-selected interpreter arch ({python_arch}) differs from host arch "
+            f"({host_arch}) — this is a common cause of import/runtime failures "
+            f"(e.g. PySide6) on Apple Silicon Macs with more than one Python build "
+            f"installed.", "WARN")
+
+    # Manual override — a fixed name-based scan can miss an unusually-named
+    # interpreter, or auto-pick one that's technically valid but doesn't
+    # actually work for this specific app (observed on Mac: default python3
+    # picked over a working python3-intel64, an Intel-only build). Letting
+    # the user type a path here means they don't have to know to relaunch
+    # install.py itself with a different interpreter to work around it.
+    override = input("\n  Use a different Python? Enter a path, or press Enter to "
+                      "keep the selection above: ").strip()
+    if override:
+        real, ver, arch = probe_python(override)
+        if real:
+            python_exe, python_ver, python_arch = real, ver, arch
+            log(f"Using manually specified interpreter: {real}  python={ver}  arch={arch}")
+        else:
+            log(f"Could not use {override!r} as a Python 3.9+ interpreter — "
+                f"keeping auto-selected {python_exe}", "WARN")
 
     # Write for Lua launcher
     write_python_path(python_exe, HERE)

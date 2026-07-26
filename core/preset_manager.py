@@ -27,27 +27,58 @@ On first load, if profiles.json is still in the old v1 shape
 per-file layout and the original is preserved untouched as
 profiles.legacy.json (never deleted) so nothing is ever lost mid-migration.
 """
-import json, os, shutil, copy, logging
+import json, os, shutil, copy, logging, tempfile
 from core.platform_config import profiles_index_file, profiles_dir, builtin_presets_dir
 
 log = logging.getLogger("mflow")
 
 
 def _rj(path):
+    """A missing file is normal (a mode with zero presets yet, a profile
+    that was never fully populated) and returns None silently, same as
+    before. A file that EXISTS but fails to parse is not normal — it's the
+    exact failure mode that made corrupted/truncated preset files
+    indistinguishable from "this mode legitimately has no presets", which
+    is what made every previous investigation of empty-grid reports a dead
+    end. That case is now logged instead of swallowed."""
+    if not os.path.exists(path):
+        return None
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except Exception as e:
+        log.error("[Preset] Corrupt or unreadable file: %s — %s. Treating as "
+                  "empty for this load; the file itself is left untouched on "
+                  "disk in case of manual recovery.", path, e)
         return None
 
 
 def _wj(path, data):
+    """Atomic write. Writing straight into the destination left a truncated,
+    half-written file on disk if the process died mid-write — a crash, a
+    forced close, the main thread getting killed while blocked (all
+    observed happening in the wild in prior logs) — and that corruption was
+    then silently swallowed by _rj() above forever after, indistinguishable
+    from "this mode has no presets yet". Writing to a temp file in the same
+    directory and only then replacing the real path makes the replace
+    atomic on both Windows and POSIX: after this call, the file on disk is
+    either still the old one or is the fully-written new one — never a
+    half-written one in between."""
+    d = os.path.dirname(path)
+    tmp_path = None
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        os.makedirs(d, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=d, prefix=".tmp_", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
         return True
     except Exception as e:
+        if tmp_path:
+            try: os.remove(tmp_path)
+            except OSError: pass
         log.error("[Preset] Failed to write %s: %s", path, e)
         return False
 

@@ -86,6 +86,8 @@
   "scan.placeholder": "सभी एनिमेटेड नोड्स खोजने के लिए\nSCAN ALL पर क्लिक करें",
   "scan.button": "सभी स्कैन करें",
   "scan.scanning": "\u27f3 स्कैन हो रहा है\u2026",
+  "scan.cancel": "रद्द करें",
+  "scan.search_placeholder": "नोड्स खोजें\u2026",
 
   "settings.title": "सेटिंग्स",
   "settings.appearance": "स्वरूप",

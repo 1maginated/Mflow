@@ -125,6 +125,7 @@ class Backend(QObject):
     profiles_updated   = Signal(str)   # JSON {names, active}
     tool_updated       = Signal(str)   # JSON {name, inputs: {id: {label, kf_count}}}
     comp_scan_updated  = Signal(str)   # JSON {tool_name: {inp_id: {label, kf_count}}}
+    scan_progress      = Signal(int, int, bool)   # done, total, finished
     connection_changed = Signal(bool, str)   # connected, detail text
     status_changed     = Signal(str, str)    # message, hex color
     apply_done         = Signal(bool, str)   # success, message
@@ -282,8 +283,14 @@ class Backend(QObject):
         # Also push presets & profiles so the UI is fully populated immediately
         self.load_library(self._mode)
         self._emit_profiles()
-        # Push saved settings so JS restores theme/auto-apply/etc on startup
-        self.settings_signal.emit(json.dumps(self._settings))
+        # Push saved settings so JS restores theme/auto-apply/etc on startup.
+        # Same push-only delivery caveat as presets_updated/profiles_updated
+        # — get_settings() is the RPC counterpart JS calls explicitly at
+        # startup; this emit is the secondary path, kept for parity.
+        try:
+            self.settings_signal.emit(json.dumps(self._settings))
+        except Exception as e:
+            log.error("[Settings] settings_signal.emit() RAISED (js_ready): %s", e, exc_info=True)
         # If a watcher already exists (normal startup path — _start_watcher()
         # runs before JS finishes loading the page), this is the first safe
         # moment to scan: comp_scan_updated has no buffering, so firing it
@@ -977,6 +984,7 @@ class Backend(QObject):
         self._watcher.tool_changed.connect(self._on_tool_changed)
         self._watcher.disconnected.connect(self._on_disconnected)
         self._watcher.comp_scan_updated.connect(self._on_comp_scan)
+        self._watcher.scan_progress.connect(self._on_scan_progress)
         self._watcher.comp_changed.connect(self._on_watcher_comp_changed)
         self._watcher.start()
         # Auto-scan on every fresh watcher: startup, reconnect, and auto-follow.
@@ -1037,10 +1045,10 @@ class Backend(QObject):
         self._ensure_auto_reconnect()
 
     def _on_comp_scan(self, scan_result: dict):
-        """Forward comp-wide scan result to JS as JSON."""
-        log.info("[Scan] Comp scan complete: %d tools with keyframes", len(scan_result))
-        for tool_name, inputs in scan_result.items():
-            log.debug("[Scan]   %s: %d input(s)", tool_name, len(inputs))
+        """Forward the current cumulative scan result to JS as JSON. Fires
+        once per chunk while a scan is running, not just on completion —
+        scan_progress's `finished` flag is what marks the actual end."""
+        log.debug("[Scan] %d tool(s) with keyframes so far", len(scan_result))
         self._last_comp_scan = scan_result
         try:
             payload = {}
@@ -1060,12 +1068,14 @@ class Backend(QObject):
                       "comp_scan_updated was NEVER emitted: %s", e, exc_info=True)
             return
         self.comp_scan_updated.emit(json_payload)
-        log.info("[Scan] comp_scan_updated emitted — %d bytes, %d tool(s)",
-                 len(json_payload), len(payload))
+        log.debug("[Scan] comp_scan_updated emitted — %d bytes, %d tool(s)",
+                  len(json_payload), len(payload))
 
     @Slot()
     def scan_comp(self):
-        """Trigger a full comp scan. Result arrives via comp_scan_updated signal."""
+        """Trigger a full comp scan. Results arrive incrementally via
+        comp_scan_updated and scan_progress as the watcher works through
+        the comp in chunks."""
         if self._watcher is None:
             log.warning("[Scan] scan_comp called but watcher is None — not connected")
             self.status_changed.emit("Not connected", "#eb6f92")
@@ -1073,6 +1083,22 @@ class Backend(QObject):
         log.info("[Scan] Manual scan triggered")
         self.status_changed.emit("Scanning composition…", "var(--muted)")
         self._watcher.scan_all_tools()
+
+    @Slot()
+    def cancel_scan(self):
+        """Stop an in-progress chunked scan. No-op if none is running."""
+        if self._watcher is None:
+            return
+        try:
+            self._watcher.cancel_scan()
+        except Exception:
+            log.debug("[Scan] cancel_scan failed", exc_info=True)
+
+    def _on_scan_progress(self, done, total, finished):
+        try:
+            self.scan_progress.emit(int(done), int(total), bool(finished))
+        except Exception:
+            log.debug("[Scan] scan_progress relay failed", exc_info=True)
 
     # ── Fusion / comp helpers ─────────────────────────────────────────────────
 
@@ -1750,7 +1776,7 @@ class Backend(QObject):
 
     # ── Presets ───────────────────────────────────────────────────────────────
 
-    @Slot(str)
+    @Slot(str, result=str)
     def load_library(self, library):
         # ROOT FIX: self._mode used to only change on startup/settings-restore,
         # never when the user switched tabs in the UI (JS calls load_library()
@@ -1770,7 +1796,31 @@ class Backend(QObject):
             "user_in_active_profile=%d, total_active_profile_entries=%d",
             library, self._profiles.get("active"), len(user),
             len(active_presets(self._profiles)))
-        self.presets_updated.emit(json.dumps(user))
+        # ROOT FIX 2: presets_updated is a fire-and-forget Signal — confirmed,
+        # via explicit instrumentation, to emit() successfully every single
+        # time (no exception, correct byte counts) while STILL never once
+        # reaching the JS-side .connect() listener in the field. Whatever the
+        # exact cause (Qt/PySide6/QWebChannel version quirk on this Python
+        # build), a Signal the JS side merely listens for has no way to
+        # detect or recover from silent non-delivery. A @Slot with a return
+        # value is a completely different, request/response RPC mechanism —
+        # proven working already by get_i18n()/list_languages() — where JS
+        # explicitly asks and Python's answer rides back on the SAME call
+        # that asked, with nowhere for it to get lost. Returning the payload
+        # here (in addition to still emitting, which costs nothing if some
+        # environment does receive it) gives JS a delivery path that doesn't
+        # depend on Signal delivery working at all.
+        payload = "[]"
+        try:
+            payload = json.dumps(user)
+            self.presets_updated.emit(payload)
+            log.debug("[Profile] load_library(%r): presets_updated.emit() "
+                      "completed — %d bytes", library, len(payload))
+        except Exception as e:
+            log.error("[Profile] load_library(%r): presets_updated pipeline "
+                      "RAISED: %s", library, e, exc_info=True)
+        return payload
+
 
     @Slot(str)
     def save_preset(self, preset_json):
@@ -1860,11 +1910,29 @@ class Backend(QObject):
         self._profiles = switch_profile(self._profiles, name)
         self.load_library(self._mode)
 
-    def _emit_profiles(self):
-        self.profiles_updated.emit(json.dumps({
+    def _profiles_payload(self):
+        return json.dumps({
             "names":  list(self._profiles.get("profiles", [])),
             "active": self._profiles.get("active"),
-        }))
+        })
+
+    def _emit_profiles(self):
+        try:
+            self.profiles_updated.emit(self._profiles_payload())
+        except Exception as e:
+            log.error("[Profile] profiles_updated.emit() RAISED: %s", e, exc_info=True)
+
+    @Slot(result=str)
+    def get_profiles(self):
+        """RPC counterpart to profiles_updated (Signal push) — see
+        load_library() for why both paths exist. Startup calls this
+        directly instead of relying solely on the push from js_ready()."""
+        payload = self._profiles_payload()
+        try:
+            self.profiles_updated.emit(payload)
+        except Exception as e:
+            log.error("[Profile] profiles_updated.emit() RAISED: %s", e, exc_info=True)
+        return payload
 
     # ── Apply ─────────────────────────────────────────────────────────────────
 
@@ -2599,7 +2667,10 @@ class Backend(QObject):
         self._use_playhead = bool(self._settings.get("use_playhead", True))
         self._precise_playhead = bool(self._settings.get("precise_playhead", False))
         _wj(settings_file(), self._settings)
-        self.settings_signal.emit(s_json)
+        try:
+            self.settings_signal.emit(s_json)
+        except Exception as e:
+            log.error("[Settings] settings_signal.emit() RAISED (save_settings): %s", e, exc_info=True)
 
     @Slot(result=str)
     def scan_pythons(self) -> str:
@@ -2745,17 +2816,28 @@ class Backend(QObject):
             _wj(path, self._settings)
             self.status_changed.emit("Settings exported", "#9ccfd8")
 
-    @Slot()
+    @Slot(result=str)
     def import_settings(self):
+        """Returns the imported settings JSON directly (empty string if
+        cancelled or unreadable) — same RPC-return fallback pattern as
+        load_library()/get_settings(); settings_signal is still emitted for
+        any listener that does receive Signal pushes, but the caller no
+        longer has to depend on that."""
         path, _ = QFileDialog.getOpenFileName(
             None, "Import Settings", "", "JSON (*.json)")
-        if path:
-            d = _rj(path)
-            if d:
-                self._settings = d
-                _wj(settings_file(), d)
-                self.settings_signal.emit(json.dumps(d))
-                self.status_changed.emit("Settings imported", "#9ccfd8")
+        if not path:
+            return ""
+        d = _rj(path)
+        if not d:
+            return ""
+        self._settings = d
+        _wj(settings_file(), d)
+        try:
+            self.settings_signal.emit(json.dumps(d))
+        except Exception as e:
+            log.error("[Settings] settings_signal.emit() RAISED (import_settings): %s", e, exc_info=True)
+        self.status_changed.emit("Settings imported", "#9ccfd8")
+        return json.dumps(d)
 
     # ── Theme folder ──────────────────────────────────────────────────────────
 
@@ -2775,57 +2857,104 @@ class Backend(QObject):
             self.status_changed.emit(f"Theme export failed: {e}", "#eb6f92")
 
     @Slot()
+    def _read_theme_file(self, path):
+        """Reads a theme JSON directly (not via the shared _rj helper) because
+        _rj here returns {} on any read/parse failure — indistinguishable from
+        a theme file that is legitimately just `{}`. A corrupted theme file
+        would then get listed as a valid, colorless theme instead of being
+        skipped, and picking it silently does nothing (applyThemeJSON has no
+        data.colors to apply). Returning None on failure lets the caller tell
+        the two cases apart and log accordingly."""
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            log.warning("[Theme] Could not read %s: %s", path, e)
+            return None
+
+    @Slot(result=str)
     def list_themes(self):
-        """Scan themes/ folder (user AppData) and bundled themes/ (install dir)."""
+        """Scan themes/ folder (user AppData) and bundled themes/ (install dir).
+        Missing @Slot() previously left this uncallable from JS at all
+        (backend.list_themes was undefined on the JS proxy — unrelated to
+        signal delivery, a plain missing-decorator omission). Fixed here.
+        Also returns the payload directly (result=str) instead of relying
+        only on themes_updated.emit(): see load_library() for the reasoning
+        — Signal push is not reliably delivered in every Qt/PySide6
+        environment this app runs in; the emit() is kept for any client
+        that does receive it, but nothing should depend on it exclusively.
+        """
         seen = {}  # filename → entry, user themes override bundled
         # Bundled first (lower priority)
-        try:
-            bdir = bundled_themes_dir()
-            if os.path.isdir(bdir):
-                for fname in sorted(os.listdir(bdir)):
-                    if not fname.endswith(".json"):
-                        continue
-                    try:
-                        data = _rj(os.path.join(bdir, fname))
-                        key = fname[:-5]
-                        seen[key] = {"name": data.get("name", key), "filename": key, "bundled": True}
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-        # User themes (higher priority — override bundled with same key)
-        try:
-            tdir = themes_dir()
-            for fname in sorted(os.listdir(tdir)):
+        bdir = bundled_themes_dir()
+        bundled_ok = bundled_seen = 0
+        if os.path.isdir(bdir):
+            for fname in sorted(os.listdir(bdir)):
                 if not fname.endswith(".json"):
                     continue
-                try:
-                    data = _rj(os.path.join(tdir, fname))
-                    key = fname[:-5]
-                    seen[key] = {"name": data.get("name", key), "filename": key, "bundled": False}
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        self.themes_updated.emit(json.dumps(sorted(seen.values(), key=lambda x: x["name"])))
+                bundled_seen += 1
+                data = self._read_theme_file(os.path.join(bdir, fname))
+                if data is None:
+                    continue
+                key = fname[:-5]
+                seen[key] = {"name": data.get("name", key), "filename": key, "bundled": True}
+                bundled_ok += 1
+        else:
+            log.warning("[Theme] Bundled themes dir not found: %s", bdir)
+        log.debug("[Theme] Bundled themes loaded: %d/%d from %s", bundled_ok, bundled_seen, bdir)
 
-    @Slot(str)
+        # User themes (higher priority — override bundled with same key)
+        tdir = themes_dir()
+        user_ok = user_seen = 0
+        for fname in sorted(os.listdir(tdir)):
+            if not fname.endswith(".json"):
+                continue
+            user_seen += 1
+            data = self._read_theme_file(os.path.join(tdir, fname))
+            if data is None:
+                continue
+            key = fname[:-5]
+            seen[key] = {"name": data.get("name", key), "filename": key, "bundled": False}
+            user_ok += 1
+        log.debug("[Theme] User themes loaded: %d/%d from %s", user_ok, user_seen, tdir)
+
+        payload = json.dumps(sorted(seen.values(), key=lambda x: x["name"]))
+        log.info("[Theme] list_themes: emitting %d theme(s) — %d bytes", len(seen), len(payload))
+        try:
+            self.themes_updated.emit(payload)
+        except Exception as e:
+            log.error("[Theme] list_themes: themes_updated.emit() RAISED: %s", e, exc_info=True)
+        return payload
+
+    @Slot(str, result=str)
     def load_theme(self, name: str):
-        """Load a theme JSON from user or bundled themes/ folder."""
+        """Load a theme JSON from user or bundled themes/ folder. Returns
+        the JSON directly (empty string if not found/unreadable) — same
+        RPC-return fallback pattern as list_themes()/load_library(); the
+        load_theme_result Signal is still emitted for parity but nothing
+        should rely on it exclusively."""
         for tdir in [themes_dir(), bundled_themes_dir()]:
             if not os.path.isdir(tdir):
+                log.debug("[Theme] load_theme(%r): dir does not exist: %s", name, tdir)
                 continue
             path = os.path.join(tdir, name + ".json")
             if not os.path.isfile(path):
                 path = os.path.join(tdir, name)
             if os.path.isfile(path):
+                data = self._read_theme_file(path)
+                if data is None:
+                    log.warning("[Theme] load_theme(%r): found %s but could not parse it", name, path)
+                    continue
+                payload = json.dumps(data)
+                log.info("[Theme] load_theme(%r): loaded from %s", name, path)
                 try:
-                    data = _rj(path)
-                    self.load_theme_result.emit(json.dumps(data))
-                    return
-                except Exception:
-                    pass
+                    self.load_theme_result.emit(payload)
+                except Exception as e:
+                    log.error("[Theme] load_theme_result.emit() RAISED: %s", e, exc_info=True)
+                return payload
+        log.warning("[Theme] load_theme(%r): not found in %s or %s", name, themes_dir(), bundled_themes_dir())
         self.status_changed.emit(f"Theme not found: {name}", "#eb6f92")
+        return ""
 
     @Slot(str, str)
     def save_theme(self, name: str, json_data: str):
@@ -2837,9 +2966,11 @@ class Backend(QObject):
             data = json.loads(json_data)
             data["name"] = name
             _wj(path, data)
+            log.info("[Theme] save_theme(%r): wrote %s", name, path)
             self.status_changed.emit(f"Theme saved: {name}", "#9ccfd8")
             self.list_themes()
         except Exception as e:
+            log.error("[Theme] save_theme(%r): failed writing %s: %s", name, path, e)
             self.status_changed.emit(f"Theme save failed: {e}", "#eb6f92")
 
 

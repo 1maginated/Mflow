@@ -116,6 +116,8 @@
   "scan.placeholder": "Click SCAN ALL to find\nall animated nodes",
   "scan.button": "SCAN ALL",
   "scan.scanning": "\u27f3 SCANNING\u2026",
+  "scan.cancel": "CANCEL",
+  "scan.search_placeholder": "Search nodes\u2026",
 
   "settings.title": "Settings",
   "settings.appearance": "Appearance",

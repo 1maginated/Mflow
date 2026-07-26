@@ -116,6 +116,8 @@
   "scan.placeholder": "Haz clic en ESCANEAR TODO para encontrar\ntodos los nodos animados",
   "scan.button": "ESCANEAR TODO",
   "scan.scanning": "\u27f3 ESCANEANDO\u2026",
+  "scan.cancel": "CANCELAR",
+  "scan.search_placeholder": "Buscar nodos\u2026",
 
   "settings.title": "Configuración",
   "settings.appearance": "Apariencia",

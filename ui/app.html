@@ -344,26 +344,63 @@ body.compact #version{display:none!important}
 #btn-scan:active{transform:scale(.97)}
 #btn-scan.scanning{border-color:var(--accent);color:var(--accent);animation:scanPulse 1s ease-in-out infinite}
 @keyframes scanPulse{0%,100%{opacity:1}50%{opacity:.5}}
-.scan-tool-hdr{font-size:9px;font-weight:700;letter-spacing:.5px;padding:5px 4px 2px;
-  color:var(--muted);text-transform:uppercase;display:flex;align-items:center;gap:5px;cursor:pointer}
-.scan-tool-hdr:hover{color:var(--text)}
-.scan-tool-hdr.sel-all{color:var(--accent)}
-.scan-tool-chk{width:11px;height:11px;border-radius:2px;border:1px solid var(--hl-med);
+.scan-tool-chk{width:14px;height:14px;border-radius:2px;border:1px solid var(--hl-med);
   background:var(--overlay);flex-shrink:0;display:flex;align-items:center;justify-content:center;
-  font-size:8px;line-height:1;transition:all .15s}
-.scan-tool-hdr.sel-all .scan-tool-chk{background:var(--accent);border-color:var(--accent);color:var(--base)}
-.scan-inp-row{display:flex;align-items:center;gap:5px;padding:2px 4px 2px 14px;
+  font-size:9px;line-height:1;transition:all .15s}
+.scan-tool-row.sel-all .scan-tool-chk{background:var(--accent);border-color:var(--accent);color:var(--base)}
+.scan-inp-row{display:flex;align-items:center;gap:6px;padding:4px 4px 4px 16px;
   border-radius:2px;cursor:pointer;transition:background .1s}
 .scan-inp-row:hover{background:var(--overlay)}
 .scan-inp-row.sel{background:var(--hl-low)}
-.scan-inp-chk{width:9px;height:9px;border-radius:1px;border:1px solid var(--hl-med);
+.scan-inp-chk{width:12px;height:12px;border-radius:1px;border:1px solid var(--hl-med);
   background:var(--overlay);flex-shrink:0;display:flex;align-items:center;justify-content:center;
-  font-size:7px;line-height:1;transition:all .15s}
+  font-size:8px;line-height:1;transition:all .15s}
 .scan-inp-row.sel .scan-inp-chk{background:var(--accent);border-color:var(--accent);color:var(--base)}
-.scan-inp-lbl{font-size:10px;color:var(--subtle);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.scan-inp-kf{font-size:9px;color:var(--muted);flex-shrink:0}
+.scan-inp-lbl{font-size:11px;line-height:1.3;color:var(--subtle);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scan-inp-kf{font-size:10px;line-height:1.3;color:var(--subtle);flex-shrink:0}
 #scan-ph{font-size:10px;color:var(--muted);padding:8px 6px;text-align:center;line-height:1.6}
 #scan-sel-count{font-size:9px;color:var(--muted);text-align:center}
+
+/* ── Scan tree: collapsible parents + search + progress ──
+   Font sizes match the app's existing tree-row convention: 10px for a
+   bold uppercase parent header (.tool-hdr elsewhere) and 11px for a
+   child row label (.inp-lbl elsewhere) — not a size invented for this
+   panel. Text colors here use --subtle, not --muted, on purpose: --muted
+   on --surface measures ~3.2:1 contrast, under the WCAG AA 4.5:1 floor
+   for normal text — --subtle (~5.6:1) clears it with margin. Interactive
+   hit areas (.scan-caret/.scan-tool-chk/.scan-inp-chk) are sized up from
+   the original 9-11px toward WCAG 2.5.8's 24x24 target — not all the
+   way, since a tree that can hold hundreds of rows can't afford full
+   24px rows without becoming unusable; this is the practical middle
+   ground. */
+#scan-search-row{padding:4px 6px 2px;flex-shrink:0}
+#scan-search{width:100%;font-size:11px;padding:4px 7px;border-radius:var(--r);
+  border:1px solid var(--border);background:var(--overlay);color:var(--text);
+  font-family:inherit;transition:border-color .15s}
+#scan-search:focus{outline:none;border-color:var(--accent)}
+#scan-search::placeholder{color:var(--subtle)}
+.scan-tool-row{display:flex;align-items:center;gap:6px;padding:4px 4px 4px 6px;
+  color:var(--subtle);text-transform:uppercase;cursor:pointer}
+.scan-tool-row:hover{color:var(--text)}
+.scan-tool-row.sel-all{color:var(--accent)}
+.scan-caret{width:22px;height:22px;flex-shrink:0;display:flex;align-items:center;justify-content:center;
+  cursor:pointer;color:var(--subtle);transition:color .15s}
+.scan-caret:hover{color:var(--text)}
+.scan-caret svg{width:10px;height:10px;transition:transform .15s cubic-bezier(.2,.8,.4,1)}
+.scan-caret.expanded svg{transform:rotate(90deg)}
+.scan-tool-lbl{font-size:10px;line-height:1.3;font-weight:700;letter-spacing:.5px;flex:1;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.scan-tool-cnt{font-size:10px;line-height:1.3;color:var(--subtle);flex-shrink:0;padding-right:2px}
+.scan-children{display:grid;grid-template-rows:0fr;transition:grid-template-rows .16s cubic-bezier(.2,.8,.4,1)}
+.scan-children.expanded{grid-template-rows:1fr}
+.scan-children-inner{overflow:hidden;min-height:0}
+.scan-row-hidden{display:none!important}
+#scan-progress{display:none;flex-direction:column;gap:3px;padding:4px 6px 2px;flex-shrink:0}
+#scan-progress.active{display:flex}
+#scan-progress-count{font-size:10px;line-height:1.3;color:var(--subtle);text-align:right}
+#scan-progress-bar{width:100%;height:5px;background:var(--overlay);border:1px solid var(--border);
+  border-radius:0;overflow:hidden}
+#scan-progress-fill{height:100%;width:0%;background:var(--accent);border-radius:0}
 #btn-apply{display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;padding:6px 16px;border:1.5px solid var(--accent);
   border-radius:var(--r);background:var(--accent);color:var(--base);cursor:pointer;font-family:inherit;transition:opacity .15s}
 #btn-apply:hover{opacity:.85}
@@ -1268,12 +1305,20 @@ try {
     <!-- Nodes/scan tab — starts visible (FIX: matches active tab button) -->
     <div id="rp-settings" style="display:flex;overflow-y:auto;flex:1;flex-direction:column">
       <div style="flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden">
+        <div id="scan-search-row">
+          <input id="scan-search" type="text" placeholder="Search nodes…" oninput="onScanSearchInput()" data-i18n-placeholder="scan.search_placeholder">
+        </div>
         <div id="scan-tree" style="flex:1;overflow-y:auto;padding:4px 6px;min-height:60px">
           <div id="scan-ph" data-i18n="scan.placeholder">Click SCAN ALL to find<br>all animated nodes</div>
+          <div id="scan-tree-list"></div>
+        </div>
+        <div id="scan-progress">
+          <span id="scan-progress-count"></span>
+          <div id="scan-progress-bar"><div id="scan-progress-fill"></div></div>
         </div>
         <div style="padding:8px 10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:5px">
           <span id="scan-sel-count"></span>
-          <button id="btn-scan" onclick="doScanAll()"><svg style="width:14px;height:14px;vertical-align:middle;margin-right:4px;flex-shrink:0" viewBox="0 0 24 24" fill="currentColor"><path d="M11 1H9v2h2v2H5v2H3v10h2v2h2v-2H5V7h6v2H9v2h2V9h2V7h2V5h-2V3h-2zm8 4h-2v2h2v10h-6v-2h2v-2h-2v2h-2v2H9v2h2v2h2v2h2v-2h-2v-2h6v-2h2V7h-2z"/></svg><span id="scan-btn-lbl">SCAN ALL</span></button>
+          <button id="btn-scan" onclick="doScanAll()"><svg id="scan-btn-icon" style="width:14px;height:14px;vertical-align:middle;margin-right:4px;flex-shrink:0" viewBox="0 0 24 24" fill="currentColor"><path d="M11 1H9v2h2v2H5v2H3v10h2v2h2v-2H5V7h6v2H9v2h2V9h2V7h2V5h-2V3h-2zm8 4h-2v2h2v10h-6v-2h2v-2h-2v2h-2v2H9v2h2v2h2v2h2v-2h-2v-2h6v-2h2V7h-2z"/></svg><span id="scan-btn-lbl">SCAN ALL</span></button>
           <button id="btn-squash-stretch" class="tog" style="width:100%" onclick="toggleSquashStretchMenu(event)" data-i18n="scan.squash_stretch">SQUASH &amp; STRETCH</button>
         </div>
       </div>
@@ -1596,7 +1641,7 @@ try {
         <button class="s-btn" onclick="exportTheme()">↑ Export theme</button>
         <button class="s-btn" onclick="importThemeFile()">↓ Import theme</button>
         <button class="s-btn" onclick="backend&&backend.export_settings()">↑ Export settings</button>
-        <button class="s-btn" onclick="backend&&backend.import_settings()">↓ Import settings</button>
+        <button class="s-btn" onclick="backend&&backend.import_settings(s=>{ if(s){ try{ applySettingsUI(JSON.parse(s)); }catch(e){ console.error('[Settings] import_settings RPC: JSON.parse failed: '+e); } } })">↓ Import settings</button>
         <button class="s-btn" onclick="openDebug()" style="grid-column:1/-1">Debug Console</button>
       </div>
     </div>
@@ -1758,6 +1803,46 @@ function _getNodePalette() {
 // original brightness (e.g. factor=0.75 → 25% darker). Re-reads live via
 // getComputedStyle so it always tracks the active theme, including custom
 // user themes, instead of a color hardcoded at write-time.
+// WCAG 2.1 contrast helpers. The node-color palette (_getNodePalette) was
+// tuned for accent dots/highlights against --surface, which only needs to
+// clear 3:1 (non-text UI, 1.4.11) — using those same colors as body TEXT
+// needs 4.5:1 (1.4.3), and at least one palette entry falls short of that.
+// _ensureTextContrast lightens a color just enough to clear the text
+// threshold, keeping the same hue so the node-color coding is still
+// recognizable, instead of always falling back to plain white/muted.
+function _relLuminance(hex) {
+  let h = (hex || '').replace('#', '');
+  if (h.length === 3) h = h.split('').map(c => c + c).join('');
+  if (!/^[0-9a-fA-F]{6}$/.test(h)) return 1;
+  const r = parseInt(h.slice(0, 2), 16) / 255, g = parseInt(h.slice(2, 4), 16) / 255, b = parseInt(h.slice(4, 6), 16) / 255;
+  const lin = c => c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+function _contrastRatio(hexA, hexB) {
+  const La = _relLuminance(hexA), Lb = _relLuminance(hexB);
+  const lighter = Math.max(La, Lb), darker = Math.min(La, Lb);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+function _ensureTextContrast(hex, bgHex, minRatio = 4.5) {
+  let h = (hex || '').replace('#', '');
+  if (h.length === 3) h = h.split('').map(c => c + c).join('');
+  if (!/^[0-9a-fA-F]{6}$/.test(h)) return hex;
+  if (_contrastRatio(hex, bgHex) >= minRatio) return hex;
+  let r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+  for (let i = 0; i < 20; i++) {
+    r = Math.min(255, r + 12); g = Math.min(255, g + 12); b = Math.min(255, b + 12);
+    const candidate = '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('');
+    if (_contrastRatio(candidate, bgHex) >= minRatio || (r === 255 && g === 255 && b === 255)) return candidate;
+  }
+  return '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('');
+}
+function _themeSurfaceHex() {
+  try {
+    const v = getComputedStyle(document.body).getPropertyValue('--surface').trim();
+    if (v) return v;
+  } catch (_) {}
+  return '#1f1d2e';
+}
 function _themeTextDim(factor = 0.75) {
   let text = '#e0def4';
   try {
@@ -1854,6 +1939,13 @@ let _kfrFrom = 1, _kfrTo = 0, _kfrMax = 2;
 // Comp scan selection: { toolName: Set<inpId> }
 let _scanData = {};
 let _scanSel  = {};
+// Comp scan tree UI state — kept separate from _scanData/_scanSel so a
+// re-render never resets what the user had expanded or typed.
+let _scanExpanded   = {};   // { toolName: bool } — default false (collapsed)
+let _scanToolEls    = {};   // { toolName: { row, caret, cnt, childrenWrap, childrenInner, rows: {inpId: rowEl} } }
+let _scanSearchQuery = '';
+let _scanInProgress  = false;
+let _scanProgressHideTimer = null;
 // Python list
 let detectedPythons = [], activePython = '';
 // Settings
@@ -1958,7 +2050,6 @@ document.addEventListener('DOMContentLoaded', () => {
   initTooltip();
   initCanvas();
   setTimeout(_initAllSliderFills, 350);
-  setTimeout(loadThemesFromFolder, 500);
   updateLookup();
   startAnim();
   setTimeout(_cacheBoxSize, 200);
@@ -2023,20 +2114,43 @@ document.addEventListener('DOMContentLoaded', () => {
   if (typeof QWebChannel !== 'undefined') {
     new QWebChannel(qt.webChannelTransport, ch => {
       backend = ch.objects.backend;
+      console.log('[Init] QWebChannel callback entered — backend assigned=' + !!backend
+        + ' presets_updated type=' + typeof (backend && backend.presets_updated)
+        + ' presets_updated.connect type=' + typeof (backend && backend.presets_updated && backend.presets_updated.connect));
       // Connect all signals
-      backend.presets_updated.connect(s   => renderPresets(JSON.parse(s)));
+      backend.presets_updated.connect(s => {
+        console.log('[Presets] presets_updated callback invoked — raw type=' + typeof s);
+        try {
+          const parsed = JSON.parse(s);
+          console.log('[Presets] presets_updated received — count=' + parsed.length + ' bytes=' + s.length);
+          renderPresets(parsed);
+        } catch(e) {
+          console.error('[Presets] presets_updated: JSON.parse failed: ' + e + '  raw_len=' + (s ? s.length : 0));
+        }
+      });
       backend.profiles_updated.connect(s  => renderProfiles(JSON.parse(s)));
       backend.tool_updated.connect(s      => { const d=JSON.parse(s); renderInputsList(d); kfrUpdateMax(d); });
       backend.comp_scan_updated.connect(s => renderCompScan(JSON.parse(s)));
+      if (backend.scan_progress) backend.scan_progress.connect((d,tt,f) => onScanProgress(d,tt,f));
       backend.connection_changed.connect((ok,t) => setConn(ok,t));
       if(backend.comp_list_updated) backend.comp_list_updated.connect(s=>renderCompList(JSON.parse(s)));
-      backend.status_changed.connect((m,c)     => setStatus(m,c));
-      backend.apply_done.connect((ok,m)        => setStatus(m, ok ? MODE_COLORS[mode]||'var(--accent)' : 'var(--love)'));
+      backend.status_changed.connect((m,c)     => setStatus(m,c,true));
+      backend.apply_done.connect((ok,m)        => setStatus(m, ok ? MODE_COLORS[mode]||'var(--accent)' : 'var(--love)', true));
       backend.settings_signal.connect(s        => applySettingsUI(JSON.parse(s)));
       try {
         if (backend.themes_updated)   backend.themes_updated.connect(s   => renderThemeOptions(JSON.parse(s)));
         if (backend.load_theme_result) backend.load_theme_result.connect(s => { try { applyThemeJSON(JSON.parse(s)); } catch(e){} });
       } catch(e) {}
+      // BUG FIX: this used to be a bare setTimeout(loadThemesFromFolder, 500)
+      // fired from DOMContentLoaded, racing the QWebChannel handshake above
+      // instead of waiting for it. On a slow-enough launch (cold disk cache,
+      // 9 preset files being seeded, a probe subprocess spawning concurrently)
+      // 500ms isn't always enough — backend was still null, the call
+      // silently no-opped (see loadThemesFromFolder's own guard), and the
+      // theme dropdown just stayed empty for the whole session with nothing
+      // in the log to explain why. Calling it here means it fires exactly
+      // when backend actually exists — no arbitrary delay, no race.
+      loadThemesFromFolder();
       backend.pythons_scanned.connect(s => {
         try { const d=JSON.parse(s); renderPythonList(d.pythons, d.active); } catch(e) {}
       });
@@ -2053,6 +2167,19 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!_DOCK_MODE) {
         // ── Main window full init ──────────────────────────────────────────
         backend.js_ready();
+        // js_ready() also pushes presets/profiles/settings Python-side via
+        // Signal.emit() (presets_updated, profiles_updated, settings_signal),
+        // but Signal push to this page's Signal.connect() listeners has been
+        // confirmed, with explicit logging on both ends, to not reliably
+        // reach here — see load_library()/get_settings()/get_profiles() in
+        // backend.py. Every one of the three pulls below uses the RPC
+        // (Slot with a return value) mechanism instead, which does not
+        // depend on Signal delivery working at all. The push-based
+        // .connect() listeners registered above are kept as a secondary
+        // path in case some environment's Signal delivery does work.
+        _loadLibraryRPC(mode);
+        if (backend.get_settings) backend.get_settings(s => { try { applySettingsUI(JSON.parse(s)); } catch(e) { console.error('[Settings] get_settings RPC: JSON.parse failed: '+e); } });
+        if (backend.get_profiles) backend.get_profiles(s => { try { renderProfiles(JSON.parse(s)); } catch(e) { console.error('[Profile] get_profiles RPC: JSON.parse failed: '+e); } });
         setTimeout(()=>{ if(backend) refreshCompList(); }, 800);
         // NOTE: Auto-scan removed — eliminated UI freeze on startup.
         //       User clicks ⟳ SCAN ALL when ready.
@@ -2097,7 +2224,20 @@ function doReconnect() {
   setConn(false, 'Connecting…');
   if (backend) backend.reconnect(($('s-dvr') || {value:''}).value.trim());
 }
-function setStatus(m, c) {
+let _statusProtectUntil = 0;
+function setStatus(m, c, protect) {
+  // BUG FIX: updateStatus() runs on nearly every curve-handle drag / param
+  // tweak (see pushState()), which calls this same function. A save
+  // confirmation or error coming from backend.status_changed had zero
+  // priority over that — the very next mouse movement over the canvas
+  // silently replaced it, often within the same event-loop tick as the
+  // async QWebChannel round-trip. Reported as "presets can't be saved" even
+  // when the save itself succeeded (or failed with a real, but instantly
+  // erased, error message). `protect` gives a message a short window during
+  // which routine status updates are ignored instead of clobbering it.
+  const now = Date.now();
+  if (!protect && now < _statusProtectUntil) return;
+  if (protect) _statusProtectUntil = now + 2500;
   const el = $('status-msg'); el.textContent = m; el.style.color = c || 'var(--muted)';
 }
 function updateStatus() {
@@ -2146,6 +2286,46 @@ function hexToRgb(hex) {
   return `${parseInt(hex.slice(1,3),16)},${parseInt(hex.slice(3,5),16)},${parseInt(hex.slice(5,7),16)}`;
 }
 
+// BUG FIX: backend.load_library() used to be fire-and-forget, relying
+// entirely on the presets_updated Signal to push the result back — proven,
+// via explicit Python-side logging, to emit() successfully every time while
+// STILL never once reaching this page's Signal.connect() listener. A @Slot
+// with a return value is a different, request/response mechanism (already
+// proven working for get_i18n()/list_languages()): JS asks, and the answer
+// rides back on the SAME call, with no separate delivery step that can go
+// missing. This is now the only path relied on for actually getting
+// presets into the grid; presets_updated is still emitted Python-side for
+// free, in case some environment does receive it, but nothing here depends
+// on it anymore.
+function _loadLibraryRPC(lib, _isRetry) {
+  if (!backend) { console.warn('[Presets] _loadLibraryRPC: backend not ready'); return; }
+  let done = false;
+  const timeoutMs = 4000;
+  const timer = setTimeout(() => {
+    if (done) return;
+    console.error('[Presets] load_library RPC: no callback within ' + timeoutMs
+      + 'ms for lib=' + lib + (_isRetry ? ' — retry also timed out, giving up' : ' — retrying once'));
+    if (!_isRetry) _loadLibraryRPC(lib, true);
+  }, timeoutMs);
+  try {
+    backend.load_library(lib, s => {
+      done = true;
+      clearTimeout(timer);
+      console.log('[Presets] load_library RPC callback — lib=' + lib + ' bytes=' + (s ? s.length : 0)
+        + (_isRetry ? ' (retry succeeded)' : ''));
+      try {
+        renderPresets(JSON.parse(s));
+      } catch(e) {
+        console.error('[Presets] load_library RPC: JSON.parse failed: ' + e + '  raw_len=' + (s ? s.length : 0));
+      }
+    });
+  } catch(e) {
+    done = true;
+    clearTimeout(timer);
+    console.error('[Presets] load_library RPC call threw synchronously: ' + e);
+  }
+}
+
 function setMode(m) {
   mode = m;
   // Sync OKF toggle
@@ -2172,7 +2352,7 @@ function setMode(m) {
     const libMap = {easing:'easing',spring:'spring',elastic:'elastic',overframe:'overframe',bounce:'bounce',catenary:'catenary',pulse:'pulse',noise:'noise',resonance:'resonance',steps:'steps'};
     if (libMap[m] && library !== libMap[m]) {
       library = libMap[m];
-      if (backend) backend.load_library(libMap[m]);
+      if (backend) _loadLibraryRPC(libMap[m]);
     }
     document.querySelectorAll('.lib-pill').forEach(b => {
       b.classList.toggle('active', b.dataset.lib === (libMap[m] || library));
@@ -2240,7 +2420,7 @@ function setLibrary(lib) {
   const modeMap = {easing:'easing',spring:'spring',elastic:'elastic',overframe:'overframe',bounce:'bounce',catenary:'catenary',pulse:'pulse',noise:'noise',resonance:'resonance'};
   if (modeMap[lib] && mode !== modeMap[lib]) setMode(modeMap[lib]);
   _syncingModeLib = false;
-  if (backend) backend.load_library(lib);
+  if (backend) _loadLibraryRPC(lib);
 }
 
 function applyTheme(cls) {
@@ -3788,6 +3968,7 @@ const _gridResizeObs = new ResizeObserver(() => {
   }, 180);
 });
 function renderPresets(p) {
+  console.log('[Presets] renderPresets called — count=' + (p?p.length:0) + ' mode=' + mode);
   allPresets = p;
   const g = $('preset-grid'); g.innerHTML='';
   const _prevSel=selIdx; selIdx=-1;
@@ -3798,6 +3979,7 @@ function renderPresets(p) {
   filterPresets($('preset-search').value);
   if (_prevSel>=0 && _prevSel<allPresets.length) { selIdx=_prevSel; _applySelectionVisual(_prevSel); }
   else _syncDeleteBtn();
+  console.log('[Presets] renderPresets finished — grid now has ' + g.children.length + ' card(s)');
 }
 function filterPresets(q) {
   q=q.toLowerCase(); selIdx=-1;
@@ -4402,70 +4584,236 @@ function doSaveTheme() {
   setStatus('Theme saved: '+name, 'var(--accent)');
 }
 
+const _ICON_CARET = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 13v-2h-2v2h2Zm-2-2V9h-2v2h2Zm0 4v-2h-2v2h2Zm-2-6V7h-2v2h2Zm0 8v-2h-2v2h2ZM10 7V5H8v2h2Zm0 12v-2H8v2h2Z"/></svg>';
+const _ICON_SCAN_PATH  = '<path d="M11 1H9v2h2v2H5v2H3v10h2v2h2v-2H5V7h6v2H9v2h2V9h2V7h2V5h-2V3h-2zm8 4h-2v2h2v10h-6v-2h2v-2h-2v2h-2v2H9v2h2v2h2v2h2v-2h-2v-2h6v-2h2V7h-2z"/>';
+const _ICON_CLOSE_PATH = '<path d="M7 19H5V17H7V19ZM19 19H17V17H19V19ZM9 15V17H7V15H9ZM17 17H15V15H17V17ZM11 15H9V13H11V15ZM15 15H13V13H15V15ZM13 13H11V11H13V13ZM11 11H9V9H11V11ZM15 11H13V9H15V11ZM9 9H7V7H9V9ZM17 9H15V7H17V9ZM7 7H5V5H7V7ZM19 7H17V5H19V7Z"/>';
+
 function doScanAll() {
   if (!backend) return;
-  const btn = $('btn-scan');
-  if (btn) {
-    btn.classList.add('scanning');
-    // Only update the label span — never rewrite innerHTML so the SVG stays intact
-    const lbl = document.getElementById('scan-btn-lbl');
-    if (lbl) lbl.textContent = t('scan.scanning');
+  if (_scanInProgress) {
+    if (backend.cancel_scan) { try { backend.cancel_scan(); } catch(e) {} }
+    return;
   }
+  // UI setup (button state, progress bar) happens in onScanProgress's
+  // first tick, not here — that's what lets the automatic scan on
+  // startup (Backend.js_ready() -> scan_comp(), called without going
+  // through this function at all) show the same progress UI as a
+  // manual click, instead of running invisibly.
   backend.scan_comp();
 }
-function renderCompScan(data) {
-  _scanData=data||{};
-  for (const k of Object.keys(_scanSel)) { if(!_scanData[k]) delete _scanSel[k]; }
-  const btn=$('btn-scan');
+
+// Fired repeatedly while a chunked scan runs (see ResolveWatcher._scan_chunk),
+// not just once at the end — `finished` is the only reliable "it's actually
+// done" signal since done===total can also be transiently true mid-run.
+// Also the single place that turns "scanning" UI on, so it fires the same
+// way whether the scan was started by doScanAll() or automatically on
+// startup/reconnect.
+function onScanProgress(done, total, finished) {
+  if (!_scanInProgress && !finished) {
+    _scanInProgress = true;
+    const btn = $('btn-scan');
+    if (btn) {
+      btn.classList.add('scanning');
+      const icon = document.getElementById('scan-btn-icon');
+      if (icon) icon.innerHTML = _ICON_CLOSE_PATH;
+      const lbl = document.getElementById('scan-btn-lbl');
+      if (lbl) lbl.textContent = t('scan.cancel');
+    }
+    clearTimeout(_scanProgressHideTimer);
+    const prog = $('scan-progress'); if (prog) prog.classList.add('active');
+  }
+  _setScanProgressUI(done, total);
+  if (!finished) return;
+  _scanInProgress = false;
+  const btn = $('btn-scan');
   if (btn) {
     btn.classList.remove('scanning');
+    const icon = document.getElementById('scan-btn-icon');
+    if (icon) icon.innerHTML = _ICON_SCAN_PATH;
     const lbl = document.getElementById('scan-btn-lbl');
     if (lbl) lbl.textContent = t('scan.button');
   }
-  const tree=$('scan-tree'), ph=$('scan-ph'); if(!tree)return;
-  tree.innerHTML='';
-  const _childLblCol=_themeTextDim(0.75);
-  const tools=Object.keys(_scanData);
-  if (!tools.length) { if(ph){ph.style.display='';ph.textContent='No animated nodes found';} _updateScanCount(); return; }
-  if (ph) ph.style.display='none';
-  const frag=document.createDocumentFragment();
+  // Leave the final tally on screen briefly so it actually registers as
+  // "done", then hide the bar until the next scan starts.
+  clearTimeout(_scanProgressHideTimer);
+  _scanProgressHideTimer = setTimeout(() => {
+    const p = $('scan-progress'); if (p) p.classList.remove('active');
+  }, 900);
+  _pruneScanTree();
+  const ph = $('scan-ph');
+  if (ph) {
+    const hasTools = Object.keys(_scanData).length > 0;
+    ph.style.display = hasTools ? 'none' : '';
+    if (!hasTools) ph.textContent = 'No animated nodes found';
+  }
+}
+function _setScanProgressUI(done, total) {
+  const countEl = $('scan-progress-count');
+  if (countEl) countEl.textContent = total > 0 ? (done + ' / ' + total) : '';
+  const fillEl = $('scan-progress-fill');
+  // No CSS transition on this element by design — each update should land
+  // as a discrete step, not a smooth slide, since it mirrors real chunk
+  // boundaries rather than a simulated animation.
+  if (fillEl) fillEl.style.width = (total > 0 ? Math.min(100, (done / total) * 100) : 0) + '%';
+}
+
+// Adds/updates tool rows for whatever is in `data` — never removes a row,
+// even for a tool that's momentarily missing from a mid-scan cumulative
+// payload (it will reappear once its chunk is reached). Stale-tool removal
+// only happens in _pruneScanTree(), once onScanProgress confirms the scan
+// actually finished — so a rescan never flickers rows in and out.
+function renderCompScan(data) {
+  _scanData = data || {};
+  const list = $('scan-tree-list'), ph = $('scan-ph');
+  if (!list) return;
+  const tools = Object.keys(_scanData);
+  if (tools.length && ph) ph.style.display = 'none';
+  const _childLblCol = _themeTextDim(0.75);
   tools.forEach(toolName => {
-    const inputs=_scanData[toolName], allInpIds=Object.keys(inputs), col=_nodeColor(toolName);
-    if (!_scanSel[toolName]) _scanSel[toolName]=new Set();
-    const hdr=document.createElement('div');
-    const chk=document.createElement('div'); chk.className='scan-tool-chk';
-    const lbl=document.createElement('span'); lbl.textContent=toolName;
-    const cnt=document.createElement('span'); cnt.style.cssText='font-size:9px;color:var(--muted);margin-left:auto;padding-right:4px'; cnt.textContent=allInpIds.length+'×';
-    hdr.appendChild(chk); hdr.appendChild(lbl); hdr.appendChild(cnt); hdr.style.color=col;
-    function _refreshHdr(){const allSel=allInpIds.every(id=>_scanSel[toolName].has(id));hdr.className='scan-tool-hdr'+(allSel?' sel-all':'');chk.textContent=allSel?'✓':'';}
-    _refreshHdr();
-    hdr.onclick=()=>{
-      const wasAll=allInpIds.every(id=>_scanSel[toolName].has(id));
-      if(wasAll){_scanSel[toolName].clear();}else{allInpIds.forEach(id=>_scanSel[toolName].add(id));}
-      _refreshHdr();
-      hdr.parentNode.querySelectorAll('[data-tool="'+toolName+'"]').forEach(r=>{const id=r.dataset.inp;const sel=_scanSel[toolName].has(id);r.classList.toggle('sel',sel);const ic=r.querySelector('.scan-inp-chk');if(ic)ic.textContent=sel?'✓':'';});
+    const inputs = _scanData[toolName], allInpIds = Object.keys(inputs), col = _nodeColor(toolName);
+    if (!_scanSel[toolName]) _scanSel[toolName] = new Set();
+    let rec = _scanToolEls[toolName];
+    if (!rec) { rec = _buildScanToolRow(toolName, col, list); _scanToolEls[toolName] = rec; }
+    rec.cnt.textContent = allInpIds.length + '×';
+    _refreshScanToolSel(toolName, allInpIds, rec);
+    // Rebuild children only when the actual set of input ids changed —
+    // an unrelated re-render (e.g. a later chunk touching other tools)
+    // must not reset scroll position or re-flash rows for this one.
+    const idsKey = allInpIds.join('|');
+    if (rec._idsKey !== idsKey) {
+      rec._idsKey = idsKey;
+      _buildScanChildren(toolName, inputs, allInpIds, col, _childLblCol, rec);
+    }
+  });
+  _applyScanSearchFilter();
+  _updateScanCount();
+}
+function _buildScanToolRow(toolName, col, list) {
+  const row = document.createElement('div');
+  row.className = 'scan-tool-row';
+  row.style.color = _ensureTextContrast(col, _themeSurfaceHex());
+  const caret = document.createElement('div'); caret.className = 'scan-caret'; caret.innerHTML = _ICON_CARET;
+  const chk = document.createElement('div'); chk.className = 'scan-tool-chk';
+  const lbl = document.createElement('span'); lbl.className = 'scan-tool-lbl'; lbl.textContent = toolName;
+  const cnt = document.createElement('span'); cnt.className = 'scan-tool-cnt';
+  row.appendChild(caret); row.appendChild(chk); row.appendChild(lbl); row.appendChild(cnt);
+
+  const childrenWrap = document.createElement('div'); childrenWrap.className = 'scan-children';
+  const childrenInner = document.createElement('div'); childrenInner.className = 'scan-children-inner';
+  childrenWrap.appendChild(childrenInner);
+
+  caret.onclick = e => {
+    e.stopPropagation();
+    const expanded = !_scanExpanded[toolName];
+    _scanExpanded[toolName] = expanded;
+    caret.classList.toggle('expanded', expanded);
+    childrenWrap.classList.toggle('expanded', expanded);
+  };
+  row.onclick = () => {
+    const allInpIds = Object.keys(_scanData[toolName] || {});
+    const wasAll = allInpIds.length > 0 && allInpIds.every(id => _scanSel[toolName].has(id));
+    if (wasAll) { _scanSel[toolName].clear(); } else { allInpIds.forEach(id => _scanSel[toolName].add(id)); }
+    const rec = _scanToolEls[toolName];
+    _refreshScanToolSel(toolName, allInpIds, rec);
+    if (rec) {
+      for (const id of Object.keys(rec.rows)) {
+        const r = rec.rows[id], sel = _scanSel[toolName].has(id);
+        r.el.classList.toggle('sel', sel); r.chk.textContent = sel ? '✓' : '';
+      }
+    }
+    _pushScanSel(); _updateScanCount();
+  };
+
+  list.appendChild(row);
+  list.appendChild(childrenWrap);
+  const expanded = !!_scanExpanded[toolName];
+  caret.classList.toggle('expanded', expanded);
+  childrenWrap.classList.toggle('expanded', expanded);
+
+  return { row, caret, chk, lbl, cnt, childrenWrap, childrenInner, rows: {}, _idsKey: null };
+}
+function _refreshScanToolSel(toolName, allInpIds, rec) {
+  if (!rec) return;
+  const allSel = allInpIds.length > 0 && allInpIds.every(id => _scanSel[toolName].has(id));
+  rec.row.classList.toggle('sel-all', allSel);
+  rec.chk.textContent = allSel ? '✓' : '';
+}
+function _buildScanChildren(toolName, inputs, allInpIds, col, childLblCol, rec) {
+  rec.childrenInner.innerHTML = '';
+  rec.rows = {};
+  allInpIds.forEach(inpId => {
+    const meta = inputs[inpId], sel = _scanSel[toolName].has(inpId);
+    const row = document.createElement('div'); row.className = 'scan-inp-row' + (sel ? ' sel' : '');
+    row.dataset.tool = toolName; row.dataset.inp = inpId;
+    const ichk = document.createElement('div'); ichk.className = 'scan-inp-chk'; ichk.textContent = sel ? '✓' : '';
+    const ilbl = document.createElement('div'); ilbl.className = 'scan-inp-lbl'; ilbl.textContent = meta.label;
+    ilbl.style.color = childLblCol;
+    const ikf = document.createElement('div'); ikf.className = 'scan-inp-kf'; ikf.textContent = meta.kf_count + '◆'; ikf.style.color = _ensureTextContrast(col, _themeSurfaceHex());
+    row.appendChild(ichk); row.appendChild(ilbl); row.appendChild(ikf);
+    row.onclick = e => {
+      e.stopPropagation();
+      if (_scanSel[toolName].has(inpId)) _scanSel[toolName].delete(inpId); else _scanSel[toolName].add(inpId);
+      const nowSel = _scanSel[toolName].has(inpId);
+      row.classList.toggle('sel', nowSel); ichk.textContent = nowSel ? '✓' : '';
+      _refreshScanToolSel(toolName, Object.keys(_scanData[toolName] || {}), rec);
       _pushScanSel(); _updateScanCount();
     };
-    frag.appendChild(hdr);
-    allInpIds.forEach(inpId => {
-      const meta=inputs[inpId], sel=_scanSel[toolName].has(inpId);
-      const row=document.createElement('div'); row.className='scan-inp-row'+(sel?' sel':'');
-      row.dataset.tool=toolName; row.dataset.inp=inpId;
-      const ichk=document.createElement('div'); ichk.className='scan-inp-chk'; ichk.textContent=sel?'✓':'';
-      const ilbl=document.createElement('div'); ilbl.className='scan-inp-lbl'; ilbl.textContent=meta.label;
-      ilbl.style.color=_childLblCol;
-      const ikf=document.createElement('div'); ikf.className='scan-inp-kf'; ikf.textContent=meta.kf_count+'◆'; ikf.style.color=col;
-      row.appendChild(ichk); row.appendChild(ilbl); row.appendChild(ikf);
-      row.onclick=e=>{
-        e.stopPropagation();
-        if(_scanSel[toolName].has(inpId))_scanSel[toolName].delete(inpId);else _scanSel[toolName].add(inpId);
-        const nowSel=_scanSel[toolName].has(inpId); row.classList.toggle('sel',nowSel); ichk.textContent=nowSel?'✓':'';
-        _refreshHdr(); _pushScanSel(); _updateScanCount();
-      };
-      frag.appendChild(row);
-    });
+    rec.childrenInner.appendChild(row);
+    rec.rows[inpId] = { el: row, chk: ichk, lbl: ilbl };
   });
-  tree.appendChild(frag); _updateScanCount();
+  _applyScanSearchFilter();
+}
+// Removes DOM/state only for tools absent from the final scan result —
+// called once a scan reports finished=true, never mid-scan, so a rescan
+// never flickers previously-found tools in and out while it's running.
+function _pruneScanTree() {
+  for (const toolName of Object.keys(_scanToolEls)) {
+    if (_scanData[toolName]) continue;
+    const rec = _scanToolEls[toolName];
+    if (rec.row && rec.row.parentNode) rec.row.parentNode.removeChild(rec.row);
+    if (rec.childrenWrap && rec.childrenWrap.parentNode) rec.childrenWrap.parentNode.removeChild(rec.childrenWrap);
+    delete _scanToolEls[toolName];
+    delete _scanExpanded[toolName];
+    delete _scanSel[toolName];
+  }
+  _applyScanSearchFilter();
+  _updateScanCount();
+}
+function onScanSearchInput() {
+  const el = $('scan-search');
+  _scanSearchQuery = ((el && el.value) || '').trim().toLowerCase();
+  _applyScanSearchFilter();
+}
+// While searching, a tool auto-expands so its matching children are
+// actually visible — the user's manual expand/collapse choice is left
+// untouched in _scanExpanded and restored the moment the search is cleared.
+function _applyScanSearchFilter() {
+  const q = _scanSearchQuery;
+  for (const toolName of Object.keys(_scanToolEls)) {
+    const rec = _scanToolEls[toolName];
+    if (!q) {
+      rec.row.classList.remove('scan-row-hidden');
+      rec.childrenWrap.classList.remove('scan-row-hidden');
+      for (const id of Object.keys(rec.rows)) rec.rows[id].el.classList.remove('scan-row-hidden');
+      const expanded = !!_scanExpanded[toolName];
+      rec.caret.classList.toggle('expanded', expanded);
+      rec.childrenWrap.classList.toggle('expanded', expanded);
+      continue;
+    }
+    const toolMatches = toolName.toLowerCase().includes(q);
+    let anyChildMatch = false;
+    for (const id of Object.keys(rec.rows)) {
+      const r = rec.rows[id];
+      const childMatch = toolMatches || (r.lbl.textContent || '').toLowerCase().includes(q);
+      r.el.classList.toggle('scan-row-hidden', !childMatch);
+      if (childMatch) anyChildMatch = true;
+    }
+    const toolVisible = toolMatches || anyChildMatch;
+    rec.row.classList.toggle('scan-row-hidden', !toolVisible);
+    rec.childrenWrap.classList.toggle('scan-row-hidden', !toolVisible);
+    rec.caret.classList.toggle('expanded', toolVisible);
+    rec.childrenWrap.classList.toggle('expanded', toolVisible);
+  }
 }
 function _updateScanCount() {
   const el=$('scan-sel-count'); if(!el)return;
@@ -4801,8 +5149,8 @@ function renderThemeOptions(themes) {
   const cur = $('s-theme') ? $('s-theme').value : '';
   cselPopulate('s-theme-wrap', opts, cur||'');
 }
-function loadThemesFromFolder()    { if(!backend)return; try{if(backend.list_themes)backend.list_themes();}catch(e){} }
-function applySelectedTheme(val)   { console.log('[Theme] applySelectedTheme called — val=' + val); if(!val){_activeTheme='';applyTheme('');setMode(mode);return;} if(backend&&backend.load_theme){try{backend.load_theme(val);}catch(e){applyTheme(val);}} }
+function loadThemesFromFolder()    { if(!backend){console.warn('[Theme] loadThemesFromFolder: backend not ready');return;} try{if(backend.list_themes)backend.list_themes(s => { console.log('[Theme] list_themes RPC callback — bytes=' + (s?s.length:0)); try{ renderThemeOptions(JSON.parse(s)); }catch(e){ console.error('[Theme] list_themes RPC: JSON.parse failed: '+e); } });else console.warn('[Theme] backend.list_themes not available');}catch(e){console.error('[Theme] list_themes call failed: '+e);} }
+function applySelectedTheme(val)   { console.log('[Theme] applySelectedTheme called — val=' + val); if(!val){_activeTheme='';applyTheme('');setMode(mode);return;} if(backend&&backend.load_theme){try{backend.load_theme(val, s => { if(s){ try{ applyThemeJSON(JSON.parse(s)); }catch(e){ console.error('[Theme] load_theme RPC: JSON.parse failed: '+e); } } });}catch(e){applyTheme(val);}} }
 
 // ═══════════════════════════════════════════════════════════════
 // § 27. PYTHON LIST

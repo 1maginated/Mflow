@@ -461,7 +461,14 @@ class ResolveWatcher(QObject):
     tool_changed       = Signal(str, dict)
     disconnected       = Signal()
     comp_scan_updated  = Signal(dict)
+    scan_progress      = Signal(int, int, bool)   # done, total, finished
     comp_changed       = Signal()   # user opened a different comp in Resolve
+
+    # scan_all_tools() chunk sizing — a chunk ends at whichever limit hits
+    # first, so one slow tool (many inputs) can't blow past the time
+    # budget just because the tool-count limit hadn't been reached yet.
+    _SCAN_CHUNK_MAX_TOOLS = 40
+    _SCAN_CHUNK_BUDGET_S  = 0.012
 
     def __init__(self, comp, fu=None, parent=None):
         super().__init__(parent)
@@ -476,6 +483,18 @@ class ResolveWatcher(QObject):
         # since we can't cheaply know *which* tool the undo/redo affected.
         self._input_cache    = {}
         self._selected_input = None
+
+        # scan_all_tools() chunked-run state — all read/written only from
+        # the main thread (QTimer.singleShot callbacks), same rule as the
+        # rest of this class.
+        self._scan_active      = False
+        self._scan_cancelled   = False
+        self._scan_tool_items  = []
+        self._scan_index       = 0
+        self._scan_total       = 0
+        self._scan_done        = 0
+        self._scan_result      = {}
+        self._scan_t0          = 0.0
         self._comp_name      = self._get_comp_attr_name()   # stable name for comparison
 
         self._poll_fail_count = 0           # consecutive poll failures
@@ -626,38 +645,92 @@ class ResolveWatcher(QObject):
 
     def scan_all_tools(self):
         """
-        Scan every tool in the comp and emit comp_scan_updated with all
-        animated inputs found.  Called explicitly (never in the poll loop)
-        so it doesn't affect normal poll performance.
-        Returns the result dict as well for immediate use.
+        Scan every tool in the comp for animated inputs, processed in
+        time-boxed chunks via QTimer.singleShot(0, ...) — each chunk
+        returns control to the Qt event loop instead of the whole scan
+        blocking the main thread in one call, same "main thread, never
+        QThread" rule as _poll(), just spread across many ticks instead
+        of one. Per-tool results already cached by _poll() (in
+        _input_cache) are reused instead of re-fetched from Fusion.
+        Results are reported incrementally via comp_scan_updated as each
+        chunk completes, and progress via scan_progress, so the UI can
+        populate the tree while the scan is still running.
+        A second call while one is already active is a no-op —
+        cancel_scan() is the only way to stop an in-progress scan early.
         """
-        _t0 = time.perf_counter()
-        result = {}
-        tool_count = 0
+        if self._scan_active:
+            return
         try:
-            tool_list = self._comp.GetToolList(False)  # False = all tools, not just selected
-            if not tool_list:
-                return result
-            tool_count = len(tool_list)
-            for tool in tool_list.values():
+            tool_list = self._comp.GetToolList(False) or {}  # False = all tools, not just selected
+            self._scan_tool_items = list(tool_list.values())
+        except Exception:
+            self._scan_tool_items = []
+        self._scan_total     = len(self._scan_tool_items)
+        self._scan_index     = 0
+        self._scan_done      = 0
+        self._scan_result    = {}
+        self._scan_cancelled = False
+        self._scan_active    = True
+        self._scan_t0         = time.perf_counter()
+        self.scan_progress.emit(0, self._scan_total, False)
+        if self._scan_total == 0:
+            self.comp_scan_updated.emit({})
+            self._finish_scan()
+            return
+        QTimer.singleShot(0, self._scan_chunk)
+
+    def cancel_scan(self):
+        """Ask the in-progress chunked scan to stop after its current chunk.
+        Safe to call at any time, including when no scan is running."""
+        self._scan_cancelled = True
+
+    def _scan_chunk(self):
+        if not self._scan_active:
+            return  # scan already finished/cancelled by a prior tick
+        try:
+            if self._scan_cancelled:
+                self._finish_scan()
+                return
+            chunk_t0 = time.perf_counter()
+            processed = 0
+            while (self._scan_index < self._scan_total
+                   and processed < self._SCAN_CHUNK_MAX_TOOLS
+                   and (time.perf_counter() - chunk_t0) < self._SCAN_CHUNK_BUDGET_S):
+                tool = self._scan_tool_items[self._scan_index]
+                self._scan_index += 1
+                processed += 1
                 try:
                     name = tool.Name
-                    inputs = self._animated_inputs(tool)
-                    if inputs:
-                        result[name] = inputs
+                    cached = self._input_cache.get(name)
+                    if cached is None:
+                        cached = self._animated_inputs(tool)
+                        self._input_cache[name] = cached
+                    if cached:
+                        self._scan_result[name] = cached
                 except Exception:
                     pass
+                self._scan_done += 1
+            self.scan_progress.emit(self._scan_done, self._scan_total, False)
+            self.comp_scan_updated.emit(dict(self._scan_result))
+            if self._scan_index >= self._scan_total or self._scan_cancelled:
+                self._finish_scan()
+                return
+            QTimer.singleShot(0, self._scan_chunk)
         except Exception:
-            pass
-        _ms = (time.perf_counter() - _t0) * 1000
+            logging.getLogger("mflow").warning(
+                "[Scan] chunk failed — aborting scan", exc_info=True)
+            self._finish_scan()
+
+    def _finish_scan(self):
+        _ms = (time.perf_counter() - self._scan_t0) * 1000 if self._scan_t0 else 0.0
         lvl = logging.WARNING if _ms > _VSLOW_MS else logging.INFO
         logging.getLogger("mflow").log(
             lvl,
-            "[PERF] scan_all_tools took %.1fms — %d tools scanned, "
-            "%d with animated inputs — main thread blocked",
-            _ms, tool_count, len(result))
-        self.comp_scan_updated.emit(result)
-        return result
+            "[PERF] scan_all_tools took %.1fms — %d/%d tools scanned, "
+            "%d with animated inputs, cancelled=%s",
+            _ms, self._scan_done, self._scan_total, len(self._scan_result), self._scan_cancelled)
+        self._scan_active = False
+        self.scan_progress.emit(self._scan_done, self._scan_total, True)
 
     # ── internals ─────────────────────────────────────────────────────────────
 
@@ -691,8 +764,16 @@ class ResolveWatcher(QObject):
         handler. Pausing polling while MFlow isn't the active window means
         no ActiveTool/GetUndoStack cost is paid at all while the user is
         working in Resolve's own viewport — that cost was previously being
-        spent continuously for a UI nobody was even looking at."""
+        spent continuously for a UI nobody was even looking at.
+        Regaining focus also clears _input_cache: while unfocused, _poll()
+        never runs, so undo-stack-based cache invalidation was blind for
+        that whole window — edits made directly in Resolve/Fusion during
+        that time could otherwise be served stale from cache by the next
+        scan_all_tools() or tool_changed lookup."""
+        was_focused = self._focused
         self._focused = bool(focused)
+        if self._focused and not was_focused:
+            self._input_cache.clear()
 
     def _poll(self):
         if self._interacting or not self._focused:
