@@ -307,18 +307,36 @@ body.compact #version{display:none!important}
 .cp-sl::-webkit-slider-runnable-track{height:6px;border-radius:3px}
 .cp-val{font-size:10px;color:var(--subtle);width:28px;flex-shrink:0;text-align:right}
 .cp-hint{font-size:10px;color:var(--muted);margin-top:4px;line-height:1.5}
-.seq-reel{flex:1;display:flex;align-items:center;border-radius:var(--r);width:100%}
-.seq-pc-slot{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:0}
-.seq-pc-slot:empty{display:none}
-#qqq-preview-controls{position:absolute;left:8px;bottom:8px;z-index:5;display:flex;flex-direction:column;
-  gap:4px;max-width:min(320px,60%);pointer-events:none}
-.qqq-pc-slot{background:var(--overlay);border:1px solid var(--border);border-radius:var(--r);
-  padding:4px 6px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;pointer-events:auto;
-  backdrop-filter:blur(2px)}
-.qqq-pc-slot:empty{display:none}
-.qqq-pc-row{display:flex;align-items:center;gap:4px}
-.qqq-pc-row .cp-sl{width:56px;min-width:56px}
-.qqq-pc-toggle{display:flex;gap:3px}
+
+/* ── "???" (blend) and Labs (sequence) — card-based layout ──
+   Both used to render their per-slot param sliders into a
+   position:absolute overlay floating over the preview canvas, at 9px
+   font — this covered the curve preview itself once more than one slot
+   had params, and used a font size found nowhere else in the app. Both
+   now render inline in the side panel, in cards using the exact same
+   .cp-row/.cp-lbl/.cp-val language as every single-mode panel
+   (cp-spring etc.), and the same border-tinted-to-mode-color convention
+   already used for preset cards (see makeCard: borderColor = col+'66'). */
+.qqq-card,.seq-card{border:1px solid var(--border);border-radius:var(--r);
+  padding:6px 7px;margin-bottom:6px;transition:opacity .15s,border-color .15s}
+.qqq-card:last-child,.seq-card:last-child{margin-bottom:0}
+.qqq-card.dim{opacity:.45}
+.qqq-card-hdr,.seq-card-hdr{display:flex;align-items:center;gap:6px}
+.qqq-card-hdr .csel{flex:1;min-width:0}
+.seq-card-hdr .csel{flex:1;min-width:0}
+.qqq-card-hdr .cp-sl{width:64px;flex:none}
+.qqq-card-hdr .cp-val{width:32px}
+.qqq-contrib-bar{height:3px;border-radius:2px;background:var(--overlay);margin-top:5px;overflow:hidden}
+.qqq-contrib-fill{height:100%;width:0%;border-radius:2px;transition:width .12s}
+.qqq-card-params,.seq-card-params{margin-top:6px}
+.qqq-card-params:empty,.seq-card-params:empty{margin-top:0}
+.qqq-card-params .cp-row,.seq-card-params .cp-row{margin-bottom:3px}
+.qqq-card-params .cp-row:last-child,.seq-card-params .cp-row:last-child{margin-bottom:0}
+.seq-card-num{width:16px;height:16px;border-radius:50%;flex-shrink:0;display:flex;align-items:center;
+  justify-content:center;font-size:9px;font-weight:700;background:var(--overlay);color:var(--subtle)}
+.seq-card-arrow{display:flex;justify-content:center;color:var(--muted);font-size:10px;margin:1px 0;line-height:1}
+.seq-flat-tools{display:flex;gap:5px;margin-top:6px}
+.seq-flat-tools .spill{flex:1;text-align:center}
 /* Spring / elastic param labels inherit accent — no inline-style patching needed */
 #cp-spring .cp-lbl,#cp-spring .cp-val,#cp-spring .cp-title,
 #cp-elastic .cp-lbl,#cp-elastic .cp-val,#cp-elastic .cp-title,
@@ -1018,11 +1036,6 @@ try {
     <button id="flip-btn" onclick="flipAll()" data-tip="Invert curve">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 16h10v2H10v4H8v-2H6v-2H4v-2h2v-2h2v-2h2v4Zm4-8H4V6h10V2h2v2h2v2h2v2h-2v2h-2v2h-2V8Z"/></svg>
     </button>
-    <div id="qqq-preview-controls" style="display:none">
-      <div id="qqq-pc-0" class="qqq-pc-slot"></div>
-      <div id="qqq-pc-1" class="qqq-pc-slot"></div>
-      <div id="qqq-pc-2" class="qqq-pc-slot"></div>
-    </div>
   </div>
 
   <!-- Dock-mode action bar — hidden normally, shown when app.html is in ?dock=curve mode -->
@@ -1211,91 +1224,123 @@ try {
         </div>
 
         <div id="cp-qqq" style="display:none">
-          <div class="cp-hint" data-i18n="cp.qqq_hint">blend up to 3 modes ("???") — each uses its own default shape, weight controls how much it contributes</div>
-          <div id="qqq-slot-0" class="cp-row" style="margin-top:6px;flex-wrap:wrap;gap:6px">
-            <div class="csel" id="qqq-sel-wrap-0" style="flex:1;min-width:80px">
-              <button class="csel-btn" type="button" onclick="cselToggle('qqq-sel-wrap-0')">
-                <span class="csel-label" id="qqq-sel-label-0">EASING</span>
-                <span class="csel-arrow">&#9660;</span>
-              </button>
-              <select id="sel-qqq0" class="s-sel" onchange="onQqqModeChange(0)"></select>
-              <div class="csel-list" id="qqq-sel-list-0"></div>
+          <div class="cp-hint" data-i18n="cp.qqq_hint">blend up to 3 modes ("???") — weight sets each one's share of the mix, not an absolute amount</div>
+          <div id="qqq-cards" style="margin-top:6px">
+            <div id="qqq-card-0" class="qqq-card">
+              <div class="qqq-card-hdr">
+                <div class="csel" id="qqq-sel-wrap-0">
+                  <button class="csel-btn" type="button" onclick="cselToggle('qqq-sel-wrap-0')">
+                    <span class="csel-label" id="qqq-sel-label-0">EASING</span>
+                    <span class="csel-arrow">&#9660;</span>
+                  </button>
+                  <select id="sel-qqq0" class="s-sel" onchange="onQqqModeChange(0)"></select>
+                  <div class="csel-list" id="qqq-sel-list-0"></div>
+                </div>
+                <input class="cp-sl" id="sl-qqq0" type="range" min="0" max="200" value="100" oninput="onQqqWeightSlider(0)">
+                <span class="cp-val" id="vl-qqq0">100%</span>
+              </div>
+              <div class="qqq-contrib-bar"><div class="qqq-contrib-fill" id="qqq-contrib-0"></div></div>
+              <div id="qqq-pc-0" class="qqq-card-params"></div>
             </div>
-            <input class="cp-sl" id="sl-qqq0" type="range" min="0" max="200" value="100" oninput="onQqqWeightSlider(0)">
-            <span class="cp-val" id="vl-qqq0">100%</span>
-          </div>
-          <div id="qqq-slot-1" class="cp-row" style="flex-wrap:wrap;gap:6px">
-            <div class="csel" id="qqq-sel-wrap-1" style="flex:1;min-width:80px">
-              <button class="csel-btn" type="button" onclick="cselToggle('qqq-sel-wrap-1')">
-                <span class="csel-label" id="qqq-sel-label-1">EASING</span>
-                <span class="csel-arrow">&#9660;</span>
-              </button>
-              <select id="sel-qqq1" class="s-sel" onchange="onQqqModeChange(1)"></select>
-              <div class="csel-list" id="qqq-sel-list-1"></div>
+            <div id="qqq-card-1" class="qqq-card">
+              <div class="qqq-card-hdr">
+                <div class="csel" id="qqq-sel-wrap-1">
+                  <button class="csel-btn" type="button" onclick="cselToggle('qqq-sel-wrap-1')">
+                    <span class="csel-label" id="qqq-sel-label-1">EASING</span>
+                    <span class="csel-arrow">&#9660;</span>
+                  </button>
+                  <select id="sel-qqq1" class="s-sel" onchange="onQqqModeChange(1)"></select>
+                  <div class="csel-list" id="qqq-sel-list-1"></div>
+                </div>
+                <input class="cp-sl" id="sl-qqq1" type="range" min="0" max="200" value="100" oninput="onQqqWeightSlider(1)">
+                <span class="cp-val" id="vl-qqq1">100%</span>
+              </div>
+              <div class="qqq-contrib-bar"><div class="qqq-contrib-fill" id="qqq-contrib-1"></div></div>
+              <div id="qqq-pc-1" class="qqq-card-params"></div>
             </div>
-            <input class="cp-sl" id="sl-qqq1" type="range" min="0" max="200" value="100" oninput="onQqqWeightSlider(1)">
-            <span class="cp-val" id="vl-qqq1">100%</span>
-          </div>
-          <div id="qqq-slot-2" class="cp-row" style="flex-wrap:wrap;gap:6px">
-            <div class="csel" id="qqq-sel-wrap-2" style="flex:1;min-width:80px">
-              <button class="csel-btn" type="button" onclick="cselToggle('qqq-sel-wrap-2')">
-                <span class="csel-label" id="qqq-sel-label-2">EASING</span>
-                <span class="csel-arrow">&#9660;</span>
-              </button>
-              <select id="sel-qqq2" class="s-sel" onchange="onQqqModeChange(2)"></select>
-              <div class="csel-list" id="qqq-sel-list-2"></div>
+            <div id="qqq-card-2" class="qqq-card">
+              <div class="qqq-card-hdr">
+                <div class="csel" id="qqq-sel-wrap-2">
+                  <button class="csel-btn" type="button" onclick="cselToggle('qqq-sel-wrap-2')">
+                    <span class="csel-label" id="qqq-sel-label-2">EASING</span>
+                    <span class="csel-arrow">&#9660;</span>
+                  </button>
+                  <select id="sel-qqq2" class="s-sel" onchange="onQqqModeChange(2)"></select>
+                  <div class="csel-list" id="qqq-sel-list-2"></div>
+                </div>
+                <input class="cp-sl" id="sl-qqq2" type="range" min="0" max="200" value="100" oninput="onQqqWeightSlider(2)">
+                <span class="cp-val" id="vl-qqq2">100%</span>
+              </div>
+              <div class="qqq-contrib-bar"><div class="qqq-contrib-fill" id="qqq-contrib-2"></div></div>
+              <div id="qqq-pc-2" class="qqq-card-params"></div>
             </div>
-            <input class="cp-sl" id="sl-qqq2" type="range" min="0" max="200" value="100" oninput="onQqqWeightSlider(2)">
-            <span class="cp-val" id="vl-qqq2">100%</span>
           </div>
         </div>
 
         <div id="cp-labs" style="display:none">
-          <div class="cp-hint" data-i18n="cp.labs_hint">3 consecutive segments — pick a mode per slot, FLAT = hand-placed keyframes</div>
-          <div id="seq-reels" style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
-            <div class="seq-reel" id="seq-reel-0">
-              <div class="csel" id="seq-sel-wrap-0" style="width:100%">
-                <button class="csel-btn" type="button" onclick="cselToggle('seq-sel-wrap-0')">
-                  <span class="csel-label" id="seq-sel-label-0">EASING</span>
-                  <span class="csel-arrow">&#9660;</span>
-                </button>
-                <select id="seq-sel-0" class="s-sel" onchange="seqModeChange(0)"></select>
-                <div class="csel-list" id="seq-sel-list-0"></div>
+          <div class="cp-hint" data-i18n="cp.labs_hint">3 consecutive segments, in time order — pick a mode per slot, FLAT = hand-placed keyframes</div>
+          <div id="seq-reels" style="margin-top:6px">
+            <div class="seq-card" id="seq-card-0">
+              <div class="seq-card-hdr">
+                <span class="seq-card-num">1</span>
+                <div class="csel" id="seq-sel-wrap-0">
+                  <button class="csel-btn" type="button" onclick="cselToggle('seq-sel-wrap-0')">
+                    <span class="csel-label" id="seq-sel-label-0">EASING</span>
+                    <span class="csel-arrow">&#9660;</span>
+                  </button>
+                  <select id="seq-sel-0" class="s-sel" onchange="seqModeChange(0)"></select>
+                  <div class="csel-list" id="seq-sel-list-0"></div>
+                </div>
+              </div>
+              <div id="seq-pc-0" class="seq-card-params"></div>
+              <div id="seq-flat-tools-0" class="seq-flat-tools" style="display:none">
+                <button class="spill" onclick="seqAddFlatPoint(0)" data-i18n="cp.seq_add_kf">+ keyframe</button>
+                <button class="spill" onclick="seqRemoveFlatPoint(0)" data-i18n="cp.seq_remove_kf">- keyframe</button>
               </div>
             </div>
-            <div id="seq-pc-0" class="seq-pc-slot"></div>
-            <div class="seq-reel" id="seq-reel-1">
-              <div class="csel" id="seq-sel-wrap-1" style="width:100%">
-                <button class="csel-btn" type="button" onclick="cselToggle('seq-sel-wrap-1')">
-                  <span class="csel-label" id="seq-sel-label-1">EASING</span>
-                  <span class="csel-arrow">&#9660;</span>
-                </button>
-                <select id="seq-sel-1" class="s-sel" onchange="seqModeChange(1)"></select>
-                <div class="csel-list" id="seq-sel-list-1"></div>
+            <div class="seq-card-arrow">&#9660;</div>
+            <div class="seq-card" id="seq-card-1">
+              <div class="seq-card-hdr">
+                <span class="seq-card-num">2</span>
+                <div class="csel" id="seq-sel-wrap-1">
+                  <button class="csel-btn" type="button" onclick="cselToggle('seq-sel-wrap-1')">
+                    <span class="csel-label" id="seq-sel-label-1">EASING</span>
+                    <span class="csel-arrow">&#9660;</span>
+                  </button>
+                  <select id="seq-sel-1" class="s-sel" onchange="seqModeChange(1)"></select>
+                  <div class="csel-list" id="seq-sel-list-1"></div>
+                </div>
+              </div>
+              <div id="seq-pc-1" class="seq-card-params"></div>
+              <div id="seq-flat-tools-1" class="seq-flat-tools" style="display:none">
+                <button class="spill" onclick="seqAddFlatPoint(1)" data-i18n="cp.seq_add_kf">+ keyframe</button>
+                <button class="spill" onclick="seqRemoveFlatPoint(1)" data-i18n="cp.seq_remove_kf">- keyframe</button>
               </div>
             </div>
-            <div id="seq-pc-1" class="seq-pc-slot"></div>
-            <div class="seq-reel" id="seq-reel-2">
-              <div class="csel" id="seq-sel-wrap-2" style="width:100%">
-                <button class="csel-btn" type="button" onclick="cselToggle('seq-sel-wrap-2')">
-                  <span class="csel-label" id="seq-sel-label-2">EASING</span>
-                  <span class="csel-arrow">&#9660;</span>
-                </button>
-                <select id="seq-sel-2" class="s-sel" onchange="seqModeChange(2)"></select>
-                <div class="csel-list" id="seq-sel-list-2"></div>
+            <div class="seq-card-arrow">&#9660;</div>
+            <div class="seq-card" id="seq-card-2">
+              <div class="seq-card-hdr">
+                <span class="seq-card-num">3</span>
+                <div class="csel" id="seq-sel-wrap-2">
+                  <button class="csel-btn" type="button" onclick="cselToggle('seq-sel-wrap-2')">
+                    <span class="csel-label" id="seq-sel-label-2">EASING</span>
+                    <span class="csel-arrow">&#9660;</span>
+                  </button>
+                  <select id="seq-sel-2" class="s-sel" onchange="seqModeChange(2)"></select>
+                  <div class="csel-list" id="seq-sel-list-2"></div>
+                </div>
+              </div>
+              <div id="seq-pc-2" class="seq-card-params"></div>
+              <div id="seq-flat-tools-2" class="seq-flat-tools" style="display:none">
+                <button class="spill" onclick="seqAddFlatPoint(2)" data-i18n="cp.seq_add_kf">+ keyframe</button>
+                <button class="spill" onclick="seqRemoveFlatPoint(2)" data-i18n="cp.seq_remove_kf">- keyframe</button>
               </div>
             </div>
-            <div id="seq-pc-2" class="seq-pc-slot"></div>
           </div>
           <div class="cp-row" style="justify-content:center;gap:6px;margin-top:6px">
             <button class="tog" id="seq-reverse-btn" onclick="toggleSeqReverse()" data-i18n="cp.seq_reverse">REVERSE (IN/OUT)</button>
           </div>
-          <div id="seq-flat-controls" style="display:none;margin-top:6px">
-            <div class="cp-row" style="gap:6px">
-              <button class="pa-btn" onclick="seqAddFlatPoint()" data-i18n="cp.seq_add_kf">+ keyframe</button>
-              <button class="pa-btn" onclick="seqRemoveFlatPoint()" data-i18n="cp.seq_remove_kf">- keyframe</button>
-            </div>
-          </div>
+          <div class="cp-hint" data-i18n="cp.seq_reverse_hint">applies to the whole sequence, not one segment</div>
         </div>
 
         <div id="cp-none" style="font-size:10px;color:var(--muted)">No extra params for EASING / OKF.</div>
@@ -3515,6 +3560,7 @@ function renderSeqParamControls() {
         const cur = seg.params[p.key] != null
           ? (p.boolKey ? (seg.params[p.key] ? p.options[1] : p.options[0]) : seg.params[p.key])
           : p.def;
+        html += `<div class="cp-row">`;
         p.options.forEach(opt => {
           const on = cur === opt;
           const styleAttr = on ? `style="background:${color};border-color:${color};color:#111"` : '';
@@ -3522,17 +3568,18 @@ function renderSeqParamControls() {
           const jsVal = typeof setVal === 'boolean' ? setVal : `'${setVal}'`;
           html += `<button class="tog${on?' on':''}" ${styleAttr} onclick="seqSetParam(${i},'${p.key}',${jsVal})">${opt}</button>`;
         });
+        html += `</div>`;
       } else if (p.type === 'bool') {
         const cur = seg.params[p.key] != null ? seg.params[p.key] : p.def;
         const styleAttr = cur ? `style="background:${color};border-color:${color};color:#111"` : '';
-        html += `<button class="tog${cur?' on':''}" ${styleAttr} onclick="seqSetParam(${i},'${p.key}',${!cur})">${p.label}</button>`;
+        html += `<div class="cp-row"><button class="tog${cur?' on':''}" ${styleAttr} onclick="seqSetParam(${i},'${p.key}',${!cur})">${p.label}</button></div>`;
       } else {
         const real = seg.params[p.key] != null ? seg.params[p.key] : (p.def / p.div);
         const sliderVal = Math.round(real * p.div);
-        html += `<span class="cp-lbl" style="color:${color};font-size:9px">${p.label}</span>` +
+        html += `<div class="cp-row"><span class="cp-lbl">${p.label}</span>` +
           `<input class="cp-sl" type="range" min="${p.min}" max="${p.max}" value="${sliderVal}" ` +
           `oninput="seqSetSliderParam(${i},'${p.key}',${p.div},this.value,this.nextElementSibling)">` +
-          `<span class="cp-val" style="color:${color};font-size:9px;min-width:26px">${_qqqParamFmt(real,p.div)}</span>`;
+          `<span class="cp-val">${_qqqParamFmt(real,p.div)}</span></div>`;
       }
     });
     row.innerHTML = html;
@@ -3543,17 +3590,21 @@ function syncSeqUI() {
   for (let i=0;i<3;i++) {
     const seg = seqSegments[i];
     const sel = $('seq-sel-'+i);
-    const boxEl = $('seq-reel-'+i);
+    const card = $('seq-card-'+i);
+    const tools = $('seq-flat-tools-'+i);
     if (sel) sel.value = seg.kind === 'flat' ? 'flat' : (seg.mode || 'easing');
     const color = seg.kind === 'flat' ? '#e0def4' : (MODE_COLORS[seg.mode] || '#9ccfd8');
-    if (boxEl) boxEl.style.borderColor = color;
+    if (card) card.style.borderColor = color + '66';
+    if (tools) tools.style.display = seg.kind === 'flat' ? '' : 'none';
   }
   renderSeqParamControls();
   const btn = $('seq-reverse-btn');
   if (btn) btn.classList.toggle('on', seqReverseOut);
+  // Only drives the canvas drag-handle interaction (drawSeqFlatHandles) —
+  // if more than one segment is flat, that interaction still only ever
+  // targets the first one found, same as before this redesign. Button
+  // visibility above is scoped per-segment now, independent of this.
   seqActiveFlatIdx = seqSegments.findIndex(s => s.kind === 'flat');
-  const fc = $('seq-flat-controls');
-  if (fc) fc.style.display = seqActiveFlatIdx >= 0 ? '' : 'none';
 }
 
 function toggleSeqReverse() {
@@ -3561,20 +3612,22 @@ function toggleSeqReverse() {
   syncSeqUI(); scheduleDraw(); pushState();
 }
 
-function seqAddFlatPoint() {
-  if (seqActiveFlatIdx < 0) return;
-  const seg = seqSegments[seqActiveFlatIdx];
+function seqAddFlatPoint(idx) {
+  const i = idx != null ? idx : seqActiveFlatIdx;
+  if (i < 0 || !seqSegments[i] || seqSegments[i].kind !== 'flat') return;
+  const seg = seqSegments[i];
   if (!seg.keyframes) seg.keyframes = [];
   const ts = [0, ...seg.keyframes.map(k=>k.t), 1];
   let maxGap = 0, bestMid = 0.5;
-  for (let i=0;i<ts.length-1;i++) { const g=ts[i+1]-ts[i]; if (g>maxGap) { maxGap=g; bestMid=(ts[i]+ts[i+1])/2; } }
+  for (let j=0;j<ts.length-1;j++) { const g=ts[j+1]-ts[j]; if (g>maxGap) { maxGap=g; bestMid=(ts[j]+ts[j+1])/2; } }
   seg.keyframes.push({t:bestMid, v:0.5});
   seg.keyframes.sort((a,b)=>a.t-b.t);
   scheduleDraw(); pushState();
 }
-function seqRemoveFlatPoint() {
-  if (seqActiveFlatIdx < 0) return;
-  const seg = seqSegments[seqActiveFlatIdx];
+function seqRemoveFlatPoint(idx) {
+  const i = idx != null ? idx : seqActiveFlatIdx;
+  if (i < 0 || !seqSegments[i] || seqSegments[i].kind !== 'flat') return;
+  const seg = seqSegments[i];
   if (seg.keyframes && seg.keyframes.length) { seg.keyframes.pop(); scheduleDraw(); pushState(); }
 }
 
@@ -3683,29 +3736,45 @@ const QQQ_PARAM_SCHEMA = {
 function _qqqParamFmt(real, div) {
   return real.toFixed(div>=100 ? 2 : (div>1 ? 1 : 0));
 }
-// Renders the per-slot color-coded param sliders overlaid on the preview
-// canvas. Only called on discrete changes (mode switch, toggle click, entering
-// "???") — NOT on every slider drag tick, since replacing innerHTML mid-drag
-// would kill the input element's focus/pointer capture. See
-// setQqqSliderParam for the drag-safe path that updates values in place.
+// Renders each slot's own param controls inline in its card (was: a
+// position:absolute overlay floating over the preview canvas at 9px font
+// — covered the curve once more than one slot had params, and used a size
+// found nowhere else in the app). Only called on discrete changes (mode
+// switch, toggle click, entering "???") — NOT on every slider drag tick,
+// since replacing innerHTML mid-drag would kill the input element's
+// focus/pointer capture. See setQqqSliderParam for the drag-safe path
+// that updates values in place.
 function renderQqqPreviewControls() {
-  const wrap = $('qqq-preview-controls');
-  if (wrap) wrap.style.display = isQqq() ? '' : 'none';
   if (!isQqq()) return;
+  const activeWeights = qqqSlots.map(s => (s.mode && Number(s.weight) > 0) ? Number(s.weight) : 0);
+  const totalW = activeWeights.reduce((a,b) => a+b, 0);
   for (let i=0; i<3; i++) {
     const row = $('qqq-pc-'+i);
+    const card = $('qqq-card-'+i);
+    const fill = $('qqq-contrib-'+i);
     if (!row) continue;
     const slot = qqqSlots[i];
     if (!slot.params) slot.params = {};
-    if (!(Number(slot.weight) > 0) || !slot.mode) { row.innerHTML = ''; continue; }
+    const active = Number(slot.weight) > 0 && !!slot.mode;
+    const color = slot.mode ? (MODE_COLORS[slot.mode] || '#9ccfd8') : 'var(--border)';
+    if (card) {
+      card.classList.toggle('dim', !active);
+      card.style.borderColor = slot.mode ? color + '66' : '';
+    }
+    if (fill) {
+      fill.style.width = (totalW > 0 ? (activeWeights[i] / totalW) * 100 : 0) + '%';
+      fill.style.background = color;
+    }
+    if (!active) { row.innerHTML = ''; continue; }
     const schema = QQQ_PARAM_SCHEMA[slot.mode] || [];
-    const color = MODE_COLORS[slot.mode] || '#9ccfd8';
-    let html = `<span style="color:${color};font-weight:700;font-size:9px;letter-spacing:.5px">${slot.mode.toUpperCase()}</span>`;
+    if (!schema.length) { row.innerHTML = ''; continue; }
+    let html = '';
     schema.forEach(p => {
       if (p.type === 'toggle') {
         const cur = slot.params[p.key] != null
           ? (p.boolKey ? (slot.params[p.key] ? p.options[1] : p.options[0]) : slot.params[p.key])
           : p.def;
+        html += `<div class="cp-row">`;
         p.options.forEach(opt => {
           const on = cur === opt;
           const styleAttr = on ? `style="background:${color};border-color:${color};color:#111"` : '';
@@ -3713,17 +3782,18 @@ function renderQqqPreviewControls() {
           const jsVal = typeof setVal === 'boolean' ? setVal : `'${setVal}'`;
           html += `<button class="tog${on?' on':''}" ${styleAttr} onclick="setQqqParam(${i},'${p.key}',${jsVal})">${opt}</button>`;
         });
+        html += `</div>`;
       } else if (p.type === 'bool') {
         const cur = slot.params[p.key] != null ? slot.params[p.key] : p.def;
         const styleAttr = cur ? `style="background:${color};border-color:${color};color:#111"` : '';
-        html += `<button class="tog${cur?' on':''}" ${styleAttr} onclick="setQqqParam(${i},'${p.key}',${!cur})">${p.label}</button>`;
+        html += `<div class="cp-row"><button class="tog${cur?' on':''}" ${styleAttr} onclick="setQqqParam(${i},'${p.key}',${!cur})">${p.label}</button></div>`;
       } else {
         const real = slot.params[p.key] != null ? slot.params[p.key] : (p.def / p.div);
         const sliderVal = Math.round(real * p.div);
-        html += `<span class="cp-lbl" style="color:${color};font-size:9px">${p.label}</span>` +
+        html += `<div class="cp-row"><span class="cp-lbl">${p.label}</span>` +
           `<input class="cp-sl" type="range" min="${p.min}" max="${p.max}" value="${sliderVal}" ` +
           `oninput="setQqqSliderParam(${i},'${p.key}',${p.div},this.value,this.nextElementSibling)">` +
-          `<span class="cp-val" style="color:${color};font-size:9px;min-width:26px">${_qqqParamFmt(real,p.div)}</span>`;
+          `<span class="cp-val">${_qqqParamFmt(real,p.div)}</span></div>`;
       }
     });
     row.innerHTML = html;

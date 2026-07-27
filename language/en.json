@@ -96,6 +96,9 @@
   "cp.pulse_hint": "modulated pulse \u2014 bursts of motion with long rests",
   "cp.noise_hint": "smooth organic noise \u2014 frequency controls density",
   "cp.resonance_hint": "forced oscillator \u2014 when \u03c9 \u2248 \u03c9\u2080 amplitude grows",
+  "cp.qqq_hint": "blend up to 3 modes (\"???\") \u2014 weight sets each one's share of the mix, not an absolute amount",
+  "cp.labs_hint": "3 consecutive segments, in time order \u2014 pick a mode per slot, FLAT = hand-placed keyframes",
+  "cp.seq_reverse_hint": "applies to the whole sequence, not one segment",
 
   "ctx.overshoot_on": "Overshoot: ON",
   "ctx.overshoot_off": "Overshoot: OFF",

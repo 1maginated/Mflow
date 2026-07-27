@@ -96,6 +96,9 @@
   "cp.pulse_hint": "pulso modulado \u2014 ráfagas de movimiento con reposos largos",
   "cp.noise_hint": "ruido orgánico suave \u2014 frecuencia controla densidad",
   "cp.resonance_hint": "oscilador forzado \u2014 cuando \u03c9 \u2248 \u03c9\u2080 la amplitud crece",
+  "cp.qqq_hint": "mezcla hasta 3 modos (\"???\") \u2014 el peso define la proporci\u00f3n de cada uno en la mezcla, no una cantidad absoluta",
+  "cp.labs_hint": "3 segmentos consecutivos, en orden de tiempo \u2014 elige un modo por slot, FLAT = keyframes puestos a mano",
+  "cp.seq_reverse_hint": "aplica a toda la secuencia, no a un segmento",
 
   "ctx.overshoot_on": "Sobreimpulso: ON",
   "ctx.overshoot_off": "Sobreimpulso: OFF",
