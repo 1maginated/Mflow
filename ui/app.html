@@ -266,9 +266,15 @@ body.compact #version{display:none!important}
 .rp-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
 .rp-tab:hover:not(.active){color:var(--text)}
 
+/* ── Collapsible section header (used by PREVIEW and CURVE PARAMS) ── */
+.coll-hdr{display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none}
+.coll-chev{width:11px;height:11px;flex-shrink:0;color:var(--muted);transition:transform .15s}
+.coll-chev.collapsed{transform:rotate(-90deg)}
+.coll-body.collapsed{display:none}
+
 /* ── Preview 2x2 ── */
 #preview-section{border-bottom:1px solid var(--border);padding:7px 10px 8px}
-#preview-hdr{font-size:9px;font-weight:700;letter-spacing:.6px;color:var(--muted);margin-bottom:6px}
+#preview-hdr{font-size:9px;font-weight:700;letter-spacing:.6px;color:var(--muted);margin-bottom:0}
 #preview-2x2{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:4px}
 .prev-mini{background:var(--overlay);border:1px solid var(--border);border-radius:var(--r);
   position:relative;overflow:hidden;aspect-ratio:1;contain:layout style}
@@ -277,18 +283,13 @@ body.compact #version{display:none!important}
 .mini-cube{position:absolute;background:var(--accent);will-change:transform;
   width:var(--cs,12px);height:var(--cs,12px);border-radius:var(--shape-r,4px);
   top:0;left:0;transform-origin:center}
-#prev-canvas{background:var(--overlay);display:block}
+#prev-canvas{background:var(--overlay);display:block;margin-top:6px}
 
-/* ── OKF ── */
-#okf-section{border-bottom:1px solid var(--border);padding:7px 10px 8px}
-.ok-hdr{display:flex;align-items:center;margin-bottom:5px}
-.ok-title{font-size:9px;font-weight:700;letter-spacing:.6px;color:var(--accent);flex:1}
+/* ── Shared small control buttons (toggle pairs, spill buttons) — used
+   across most cp-XXXX param panels, not tied to any single mode ── */
 .tog{font-size:10px;font-weight:700;padding:1px 7px;border-radius:2px;cursor:pointer;
   font-family:inherit;border:1px solid var(--border);background:var(--overlay);color:var(--muted);transition:all .15s}
 .tog.on{border-color:var(--accent);color:var(--accent);background:var(--hl-low)}
-#okf-ctrl{opacity:.3;pointer-events:none;transition:opacity .2s}
-#okf-ctrl.enabled{opacity:1;pointer-events:auto}
-.ok-row{display:flex;gap:4px;margin-bottom:4px}
 .spill{font-size:10px;padding:2px 7px;border-radius:2px;cursor:pointer;font-family:inherit;
   border:1px solid var(--border);background:var(--overlay);color:var(--muted);transition:all .15s}
 .spill:hover{border-color:var(--hl-med);color:var(--text)}
@@ -297,7 +298,8 @@ body.compact #version{display:none!important}
 
 /* ── Curve params ── */
 #cp-section{padding:7px 10px 8px;min-width:0;overflow:visible}
-.cp-title{font-size:9px;font-weight:700;letter-spacing:.6px;color:var(--muted);margin-bottom:5px}
+.cp-title{font-size:9px;font-weight:700;letter-spacing:.6px;color:var(--muted);margin-bottom:0}
+#cp-body{margin-top:5px}
 .cp-row{display:flex;align-items:center;gap:5px;margin-bottom:4px;min-width:0}
 .cp-lbl{font-size:10px;color:var(--muted);width:52px;flex-shrink:0}
 .cp-sl{flex:1;min-width:30px;height:6px;-webkit-appearance:none;border-radius:3px;cursor:pointer;
@@ -932,6 +934,7 @@ try {
       <button class="dd-item" data-mode="noise"     onclick="setMode('noise');closeExtrasModeDD()"     data-i18n="toolbar.noise">NOISE</button>
       <button class="dd-item" data-mode="resonance" onclick="setMode('resonance');closeExtrasModeDD()" data-i18n="toolbar.resonance">RESONANCE</button>
       <button class="dd-item" data-mode="steps"     onclick="setMode('steps');closeExtrasModeDD()"     data-i18n="toolbar.steps">STEPS</button>
+      <button class="dd-item" data-mode="overframe" onclick="setMode('overframe');closeExtrasModeDD()" data-i18n="toolbar.overframe">OVERKEYFRAME</button>
       <button class="dd-item" data-mode="???"      onclick="setMode('???');closeExtrasModeDD()"      data-i18n="toolbar.qqq">???</button>
       <button class="dd-item" data-mode="labs"     onclick="setMode('labs');closeExtrasModeDD()"     data-i18n="toolbar.labs">LABS</button>
     </div>
@@ -1049,36 +1052,27 @@ try {
   <!-- Right panel -->
   <div id="right-panel">
     <div id="rp-tabs">
-      <button class="rp-tab" id="tab-preview" onclick="setRPTab('preview')" data-i18n="tab.preview">PREVIEW</button>
-      <!-- FIX: renamed PARAMS → NODES (reflects what this tab actually shows) -->
-      <button class="rp-tab active" id="tab-settings" onclick="setRPTab('settings')" data-i18n="tab.nodes">NODES</button>
+      <button class="rp-tab" id="tab-controls" onclick="setRPTab('controls')" data-i18n="tab.controls">CONTROLS</button>
+      <button class="rp-tab active" id="tab-nodes" onclick="setRPTab('nodes')" data-i18n="tab.nodes">NODES</button>
     </div>
 
-    <!-- Preview tab — starts hidden (FIX: no flash before QWebChannel) -->
-    <div id="rp-preview" style="display:none;flex-direction:column;overflow-y:auto;flex:1">
+    <!-- Controls tab — starts hidden (FIX: no flash before QWebChannel) -->
+    <div id="rp-controls" style="display:none;flex-direction:column;overflow-y:auto;flex:1">
       <div id="preview-section">
-        <div id="preview-hdr">PREVIEW</div>
-        <canvas id="prev-canvas" style="width:100%;aspect-ratio:1;display:block;border-radius:3px;background:var(--overlay)"></canvas>
-      </div>
-      <div id="okf-section">
-        <div class="ok-hdr">
-          <span class="ok-title" data-i18n="okf.title">OVERKEYFRAME</span>
-          <button class="tog" id="okf-toggle" onclick="toggleOKF()">OFF</button>
+        <div class="coll-hdr" onclick="toggleCollapse('preview')">
+          <div id="preview-hdr">PREVIEW</div>
+          <svg class="coll-chev" id="chev-preview" viewBox="0 0 24 24" fill="currentColor"><path d="M13 16h-2v-2h2v2Zm-2-2H9v-2h2v2Zm4 0h-2v-2h2v2Zm-6-2H7v-2h2v2Zm8 0h-2v-2h2v2ZM7 10H5V8h2v2Zm12 0h-2V8h2v2Z"/></svg>
         </div>
-        <div id="okf-ctrl">
-          <div class="ok-row">
-            <button class="spill" onclick="addOKFPoint()">+ point</button>
-            <button class="spill" onclick="removeOKFPoint()">− point</button>
-          </div>
-          <div class="ok-row">
-            <button class="spill tang active" id="tang-smooth" onclick="setTangent('smooth')">smooth</button>
-            <button class="spill tang" id="tang-broken" onclick="setTangent('broken')">broken</button>
-            <button class="spill tang" id="tang-sym"    onclick="setTangent('sym')">sym</button>
-          </div>
+        <div class="coll-body" id="body-preview">
+          <canvas id="prev-canvas" style="width:100%;aspect-ratio:1;display:block;border-radius:3px;background:var(--overlay)"></canvas>
         </div>
       </div>
       <div id="cp-section">
-        <div class="cp-title" data-i18n="cp.title">CURVE PARAMS</div>
+        <div class="coll-hdr" onclick="toggleCollapse('cp')">
+          <div class="cp-title" data-i18n="cp.title">CURVE PARAMS</div>
+          <svg class="coll-chev" id="chev-cp" viewBox="0 0 24 24" fill="currentColor"><path d="M13 16h-2v-2h2v2Zm-2-2H9v-2h2v2Zm4 0h-2v-2h2v2Zm-6-2H7v-2h2v2Zm8 0h-2v-2h2v2ZM7 10H5V8h2v2Zm12 0h-2V8h2v2Z"/></svg>
+        </div>
+        <div class="coll-body" id="body-cp">
         <div id="cp-spring" style="display:none">
           <div class="cp-hint">↕ vertical handle = bounce  ·  ↔ horizontal = speed</div>
           <div class="cp-row" style="margin-top:6px">
@@ -1343,12 +1337,26 @@ try {
           <div class="cp-hint" data-i18n="cp.seq_reverse_hint">applies to the whole sequence, not one segment</div>
         </div>
 
-        <div id="cp-none" style="font-size:10px;color:var(--muted)">No extra params for EASING / OKF.</div>
+        <div id="cp-overframe" style="display:none">
+          <div class="cp-hint" data-i18n="cp.overframe_hint">add intermediate points along the curve, each with its own tangent handles</div>
+          <div class="cp-row" style="justify-content:center;gap:4px;margin-top:6px">
+            <button class="spill" onclick="addOKFPoint()" data-i18n="okf.add_point">+ point</button>
+            <button class="spill" onclick="removeOKFPoint()" data-i18n="okf.remove_point">− point</button>
+          </div>
+          <div class="cp-row" style="justify-content:center;gap:4px;margin-top:4px">
+            <button class="spill tang active" id="tang-smooth" onclick="setTangent('smooth')" data-i18n="okf.smooth">smooth</button>
+            <button class="spill tang" id="tang-broken" onclick="setTangent('broken')" data-i18n="okf.broken">broken</button>
+            <button class="spill tang" id="tang-sym"    onclick="setTangent('sym')" data-i18n="okf.sym">sym</button>
+          </div>
+        </div>
+
+        <div id="cp-none" data-i18n="cp.no_params" style="font-size:10px;color:var(--muted)">No extra params for EASING.</div>
+        </div>
       </div>
     </div>
 
     <!-- Nodes/scan tab — starts visible (FIX: matches active tab button) -->
-    <div id="rp-settings" style="display:flex;overflow-y:auto;flex:1;flex-direction:column">
+    <div id="rp-nodes" style="display:flex;overflow-y:auto;flex:1;flex-direction:column">
       <div style="flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden">
         <div id="scan-search-row">
           <input id="scan-search" type="text" placeholder="Search nodes…" oninput="onScanSearchInput()" data-i18n-placeholder="scan.search_placeholder">
@@ -1995,6 +2003,20 @@ let _scanProgressHideTimer = null;
 let detectedPythons = [], activePython = '';
 // Settings
 let _currentSettings = {};
+let _collapsedSections = {};
+
+function toggleCollapse(id) {
+  const collapsed = !_collapsedSections[id];
+  _collapsedSections[id] = collapsed;
+  _applyCollapseState(id, collapsed);
+  _currentSettings.collapsed_sections = Object.assign({}, _currentSettings.collapsed_sections, _collapsedSections);
+  if (backend && backend.save_settings) backend.save_settings(JSON.stringify(_currentSettings));
+}
+function _applyCollapseState(id, collapsed) {
+  const body = $('body-' + id), chev = $('chev-' + id);
+  if (body) body.classList.toggle('collapsed', collapsed);
+  if (chev) chev.classList.toggle('collapsed', collapsed);
+}
 let _settingsSnap    = null;
 // Preview shape
 let _pvShape = 'square';
@@ -2088,8 +2110,8 @@ function liveColor(m, c) {
 // § 6. BACKEND BRIDGE — QWebChannel + DOMContentLoaded
 // ═══════════════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', () => {
-  // FIX: Set correct tab immediately — no flash waiting for QWebChannel
-  setRPTab('settings');
+  // Set correct tab immediately — no flash waiting for QWebChannel
+  setRPTab('nodes');
 
   _refreshThemeColors();
   initTooltip();
@@ -2295,7 +2317,7 @@ function updateStatus() {
 // ═══════════════════════════════════════════════════════════════
 // § 8. MODE & LIBRARY
 // ═══════════════════════════════════════════════════════════════
-const EXTRAS_MODES = ['catenary','pulse','noise','resonance','steps','???','labs'];
+const EXTRAS_MODES = ['catenary','pulse','noise','resonance','steps','overframe','???','labs'];
 
 function toggleExtrasModeDD() {
   const m = $('extras-mode-menu');
@@ -2321,6 +2343,7 @@ function isPulse()     { return mode === 'pulse';     }
 function isNoise()     { return mode === 'noise';     }
 function isResonance() { return mode === 'resonance'; }
 function isSteps()     { return mode === 'steps';     }
+function isOverframe() { return mode === 'overframe'; }
 function isQqq()      { return mode === '???';      }
 function isLabs()     { return mode === 'labs';     }
 function isPhysics()   { return isSpring() || isElastic(); }
@@ -2373,15 +2396,7 @@ function _loadLibraryRPC(lib, _isRetry) {
 
 function setMode(m) {
   mode = m;
-  // Sync OKF toggle
-  const _okfNew = (m === 'overframe');
-  if (okfActive !== _okfNew) {
-    okfActive = _okfNew;
-    const btn = $('okf-toggle');
-    if (btn) { btn.textContent = okfActive ? t('okf.on') : t('okf.off'); btn.classList.toggle('on', okfActive); }
-    const ctrl = $('okf-ctrl');
-    if (ctrl) ctrl.classList.toggle('enabled', okfActive);
-  }
+  okfActive = isOverframe();
   // Update --accent CSS variable — every element using var(--accent) updates automatically
   const col = MODE_COLORS[m] || '#9ccfd8';
   document.body.style.setProperty('--accent', col);
@@ -2408,6 +2423,7 @@ function setMode(m) {
   const spr = $('cp-spring'), ela = $('cp-elastic'), non = $('cp-none');
   const bnc = $('cp-bounce'), cat = $('cp-catenary'), pls = $('cp-pulse'),
         nse = $('cp-noise'),  res = $('cp-resonance'), stp = $('cp-steps'),
+        okf = $('cp-overframe'),
         lab = $('cp-qqq'),    seq = $('cp-labs');
   if (spr) spr.style.display = isSpring()    ? '' : 'none';
   if (ela) ela.style.display = isElastic()   ? '' : 'none';
@@ -2417,13 +2433,14 @@ function setMode(m) {
   if (nse) nse.style.display = isNoise()     ? '' : 'none';
   if (res) res.style.display = isResonance() ? '' : 'none';
   if (stp) stp.style.display = isSteps()     ? '' : 'none';
+  if (okf) okf.style.display = isOverframe() ? '' : 'none';
   if (lab) lab.style.display = isQqq()      ? '' : 'none';
   if (seq) seq.style.display = isLabs()     ? '' : 'none';
   if (isQqq()) syncQqqSliders();
   if (isLabs()) syncSeqUI();
-  if (non) non.style.display = (hasNoHandles()) ? 'none' : '';
+  if (non) non.style.display = (hasNoHandles() || isOverframe()) ? 'none' : '';
   // Animate the newly revealed control panel
-  const _acp=[spr,ela,bnc,cat,pls,nse,res,stp,lab,seq].find(p=>p&&p.style.display!=='none');
+  const _acp=[spr,ela,bnc,cat,pls,nse,res,stp,okf,lab,seq].find(p=>p&&p.style.display!=='none');
   if(_acp){_acp.classList.remove('cp-fadein');requestAnimationFrame(()=>_acp.classList.add('cp-fadein'));}
   // Apply mode palette (hl-med / hl-low tint)
   // hl vars are always restored from _CSS_DEFAULTS — they are user-customizable
@@ -4336,13 +4353,13 @@ function toggleSidebar(side) {
 
 // Right panel tabs
 function setRPTab(tab) {
-  const prev=$('rp-preview'), sett=$('rp-settings');
-  if (prev) prev.style.display = tab==='preview' ? 'flex' : 'none';
-  if (sett) sett.style.display = tab==='settings' ? 'flex' : 'none';
-  const tbp=$('tab-preview'), tbs=$('tab-settings');
-  if (tbp) tbp.classList.toggle('active', tab==='preview');
-  if (tbs) tbs.classList.toggle('active', tab==='settings');
-  _setAnimVisible(tab==='preview');
+  const ctrl=$('rp-controls'), nod=$('rp-nodes');
+  if (ctrl) ctrl.style.display = tab==='controls' ? 'flex' : 'none';
+  if (nod)  nod.style.display  = tab==='nodes'    ? 'flex' : 'none';
+  const tbc=$('tab-controls'), tbn=$('tab-nodes');
+  if (tbc) tbc.classList.toggle('active', tab==='controls');
+  if (tbn) tbn.classList.toggle('active', tab==='nodes');
+  _setAnimVisible(tab==='controls');
 }
 
 // Dock system
@@ -4493,7 +4510,6 @@ function renderInputsList(data) {
 // ═══════════════════════════════════════════════════════════════
 // § 22. OKF
 // ═══════════════════════════════════════════════════════════════
-function toggleOKF() { setMode(okfActive?'easing':'overframe'); }
 function addOKFPoint() {
   const ts=[0,...okfPoints.map(p=>p.t),1]; let maxG=0, bestMid=0.5;
   for (let i=0;i<ts.length-1;i++){const g=ts[i+1]-ts[i];if(g>maxG){maxG=g;bestMid=(ts[i]+ts[i+1])/2;}}
@@ -5031,6 +5047,7 @@ function saveSettings() {
     grid_colors:{grid:GRID_COLOR, cross:CROSS_COLOR, handle_fill:HANDLE_FILL, edge:EDGE_COLOR},
     interface_colors:ifaceColors,
     sidebar_hidden:{left:leftHidden, right:rightHidden},
+    collapsed_sections: Object.assign({}, _currentSettings.collapsed_sections, _collapsedSections),
     welcome_seen:!!_currentSettings.welcome_seen
   };
   if (backend) { backend.save_settings(JSON.stringify(s)); backend.set_always_on_top(s.always_on_top); }
@@ -5132,6 +5149,12 @@ function applySettingsUI(s) {
     const sh = s.sidebar_hidden;
     if (sh.left  !== undefined && sh.left  !== leftHidden)  toggleSidebar('left');
     if (sh.right !== undefined && sh.right !== rightHidden) toggleSidebar('right');
+  }
+  if (s.collapsed_sections) {
+    // Restore collapse state directly — sections start expanded by default
+    // (see toggleCollapse) so only entries explicitly saved as collapsed matter.
+    Object.assign(_collapsedSections, s.collapsed_sections);
+    Object.keys(_collapsedSections).forEach(id => _applyCollapseState(id, !!_collapsedSections[id]));
   }
   _populateSettingsForm(s); setMode(mode); // re-apply accent after settings loaded
   // Show welcome overlay on first launch (or when the user hasn't opted out)

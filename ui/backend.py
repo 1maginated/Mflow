@@ -230,6 +230,12 @@ class Backend(QObject):
         self._h1       = [0.42, 0.0]
         self._h2       = [0.58, 1.0]
         self._of_points = []          # list of dicts from JS
+        self._okf_registry = {}       # {"tool::input": {times}} — interior points
+                                       # written by apply_overframe, so the
+                                       # playhead-segment finder can walk past
+                                       # them instead of treating them as a
+                                       # fresh curve boundary (see _t_key,
+                                       # _register_okf_points, _playhead_segments)
         self._sel_inp  = None         # (tool_name, inp_id)
         self._sel_tools = {}          # {tool_name: {inp_id: meta}} — comp scan selection
         self._kf_from  = 1           # 1-based start keyframe index (1 = first)
@@ -1629,54 +1635,58 @@ class Backend(QObject):
         log.info("[Playhead] Precise mode %s",
                   "ON" if self._precise_playhead else "OFF (fuzzy snap)")
 
-    def _playhead_segment(self, spline):
-        """Find which two consecutive keyframes the playhead currently sits
-        between, on THIS spline's own keyframe times (each input can have a
-        different keyframe layout, so this is computed per-spline, not once
-        per apply). Returns (kf_from, kf_to) as 1-based ordinal indices —
-        same convention set_kf_range already uses — or None if the playhead
-        isn't inside any segment (before the first keyframe, after the last,
-        or fewer than 2 keyframes total)."""
-        playhead = None
-        try:
-            playhead = float(self._comp.GetAttrs().get("COMPN_CurrentTime"))
-        except Exception:
-            # Fallback: same defensive pattern as undo_resolve/redo_resolve —
-            # self._comp may be momentarily stale during a reconnect window.
-            try:
-                comp = self._fu.GetCurrentComp() if self._fu else None
-                if comp:
-                    playhead = float(comp.GetAttrs().get("COMPN_CurrentTime"))
-            except Exception:
-                playhead = None
-        if playhead is None:
-            log.debug("[Playhead] Could not read current time")
-            return None
+    @staticmethod
+    def _t_key(t):
+        return int(round(float(t)))
 
+    def _register_okf_points(self, tool_name, inp_id, spline, before_times):
+        """Diff the spline's keyframe times against a pre-apply snapshot and
+        register whatever is new under this key. Reading back from the live
+        spline (rather than converting self._of_points' normalized t values)
+        means this always matches what Fusion actually holds, regardless of
+        how apply_overframe maps normalized points to absolute frames.
+        """
         try:
             kf = spline.GetKeyFrames()
-            times = _numeric_times(kf) if kf else []
+            after_times = {self._t_key(t) for t in kf.keys()} if kf else set()
         except Exception as e:
-            log.debug("[Playhead] GetKeyFrames failed: %s", e)
-            times = []
-        if len(times) < 2:
-            return None
+            log.warning(f"[MFlow] _register_okf_points: GetKeyFrames failed: {e}")
+            return
+        new_times = after_times - before_times
+        if not new_times:
+            return
+        key = f"{tool_name}::{inp_id}"
+        reg = self._okf_registry.setdefault(key, set())
+        reg.update(new_times)
+        log.info(f"[MFlow] _register_okf_points: key={key} new={sorted(new_times)} "
+                  f"registry_now={sorted(reg)}")
 
-        for i in range(len(times) - 1):
-            t0, t1 = float(times[i]), float(times[i + 1])
-            if t0 <= playhead <= t1:
-                return (i + 1, i + 2)   # 1-based, matches set_kf_range's convention
-        return None
+    def _okf_snapshot_times(self, spline):
+        """Read this spline's current keyframe times, for use as the
+        'before' snapshot passed to _register_okf_points. Returns an empty
+        set (not a failure signal) if the spline has no keys yet or can't
+        be read — apply itself will fail/report separately in that case."""
+        try:
+            kf = spline.GetKeyFrames()
+            return {self._t_key(t) for t in kf.keys()} if kf else set()
+        except Exception:
+            return set()
 
-    def _playhead_segments(self, spline, scope):
-        """Like _playhead_segment but returns a LIST of (kf_from, kf_to) pairs
-        according to scope:
-          'single'         — only the pair containing the playhead (same as _playhead_segment)
+    def _playhead_segments(self, spline, scope, okf_key=None):
+        """Return a LIST of (kf_from, kf_to) pairs according to scope:
+          'single'         — only the pair containing the playhead
           'playhead_behind'— all pairs from the first to the one containing the playhead
           'playhead_ahead' — all pairs from the one containing the playhead to the last
           'all'            — all consecutive pairs across the full keyframe range
         Returns [] if the playhead is outside all segments (for 'single'/'behind'/'ahead')
         or if there are fewer than 2 keyframes.
+
+        In 'overframe' mode, keyframes previously written by apply_overframe
+        (tracked in self._okf_registry under okf_key) are not treated as
+        segment boundaries for 'single' — the pair is widened past them so a
+        curve edited across several Applies stays one curve instead of
+        fragmenting into disconnected sub-curves each time the playhead lands
+        on a point it created earlier.
         """
         playhead = None
         try:
@@ -1730,7 +1740,19 @@ class Backend(QObject):
             log.debug("[Playhead] Fuzzy snap: playhead=%.1f snapped to segment %d→%d",
                       playhead, seg_idx+1, seg_idx+2)
         if scope == 'single':
-            return [all_pairs[seg_idx]]
+            lo, hi = seg_idx, seg_idx + 1
+            if self._mode == "overframe" and okf_key:
+                reg = self._okf_registry.get(okf_key)
+                if reg:
+                    while lo > 0 and self._t_key(times[lo]) in reg:
+                        lo -= 1
+                    while hi < n - 1 and self._t_key(times[hi]) in reg:
+                        hi += 1
+                    if (lo, hi) != (seg_idx, seg_idx + 1):
+                        log.info(f"[MFlow] _playhead_segments: widened past OKF points "
+                                  f"key={okf_key} raw=({seg_idx+1},{seg_idx+2}) "
+                                  f"widened=({lo+1},{hi+1}) registry={sorted(reg)}")
+            return [(lo + 1, hi + 1)]
         if scope == 'playhead_behind':
             return all_pairs[:seg_idx + 1]
         if scope == 'playhead_ahead':
@@ -2132,7 +2154,9 @@ class Backend(QObject):
                         ph_scope = scope if scope in (
                             'single','playhead_behind','playhead_ahead','all'
                         ) else 'single'
-                        segs = self._playhead_segments(spline, ph_scope)
+                        _saved_from, _saved_to = self._kf_from, self._kf_to
+                        okf_key = f"{tool_obj.Name}::{inp_id}"
+                        segs = self._playhead_segments(spline, ph_scope, okf_key)
                         if not segs:
                             no_segment += 1
                             log.info("[Playhead] '%s' on '%s' — playhead not "
@@ -2147,21 +2171,26 @@ class Backend(QObject):
                         # previous write, causing LH/RH offsets to compound and
                         # pushing values out of range (visible as a red node on
                         # PolyPath / normalized parameters).
-                        _saved_from, _saved_to = self._kf_from, self._kf_to
                         self._kf_from = segs[0][0]
                         self._kf_to   = segs[-1][1]
+                        before_times = self._okf_snapshot_times(spline) if self._mode == "overframe" else None
                         try:
                             ok = self._apply_one(spline, fps)
                         finally:
                             self._kf_from, self._kf_to = _saved_from, _saved_to
                         if ok:
                             applied += 1
+                            if self._mode == "overframe":
+                                self._register_okf_points(tool_obj.Name, inp_id, spline, before_times)
                         else:
                             failed += 1
                     else:
+                        before_times = self._okf_snapshot_times(spline) if self._mode == "overframe" else None
                         ok = self._apply_one(spline, fps)
                         if ok:
                             applied += 1
+                            if self._mode == "overframe":
+                                self._register_okf_points(tool_obj.Name, inp_id, spline, before_times)
                         else:
                             failed += 1
                     # Squash & stretch fires once per TOOL (not per input) —
