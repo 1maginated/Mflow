@@ -704,6 +704,84 @@ def _kf_handles_match(entry, expected_sides: dict, tol: float = 1e-3) -> bool:
     return True
 
 
+def _delete_keyframes(spline, times, attempts: int = 3, delay: float = 0.02) -> bool:
+    """Remove specific keyframe times from a spline, verified by readback.
+
+    SetKeyFrames() only adds/updates keys present in the table passed to
+    it — a key simply absent from that table is NOT removed from Fusion.
+    Explicit deletion is required for that, which is what this function
+    does. Tries the known DeleteKeyFrames() table signature first, falls
+    back to a per-key DeleteKeyFrame() loop, and confirms via a fresh
+    GetKeyFrames() read that every requested time is actually gone before
+    declaring success — same "never trust a non-raising call" discipline
+    as _call_set_kf().
+
+    Every attempt is logged at INFO so this can be verified empirically
+    against live Fusion (see mflow.log / session log) without a separate
+    test script.
+    """
+    times = [t for t in times]
+    if not times:
+        return True
+
+    def _still_present(fresh):
+        if not isinstance(fresh, dict):
+            return True
+        return any(_lookup_kf_entry(fresh, t) is not None for t in times)
+
+    get_kf = getattr(spline, "GetKeyFrames", None)
+    del_tbl = getattr(spline, "DeleteKeyFrames", None)
+    del_one = getattr(spline, "DeleteKeyFrame", None)
+
+    before = get_kf() if callable(get_kf) else None
+    before_keys = sorted(before.keys()) if isinstance(before, dict) else before
+    log.info(f"[MFlow] _delete_keyframes: target={times} "
+              f"has_DeleteKeyFrames={callable(del_tbl)} has_DeleteKeyFrame={callable(del_one)} "
+              f"before={before_keys}")
+
+    for attempt in range(attempts):
+        if callable(del_tbl):
+            for args in (({t: True for t in times},), (list(times),)):
+                sig = "DeleteKeyFrames(dict)" if isinstance(args[0], dict) else "DeleteKeyFrames(list)"
+                try:
+                    del_tbl(*args)
+                except Exception as e:
+                    log.info(f"[MFlow] _delete_keyframes: attempt {attempt} {sig} raised {e!r}")
+                    continue
+                _settle(spline, delay)
+                fresh = get_kf() if callable(get_kf) else None
+                fresh_keys = sorted(fresh.keys()) if isinstance(fresh, dict) else fresh
+                still = _still_present(fresh)
+                log.info(f"[MFlow] _delete_keyframes: attempt {attempt} {sig} did not raise, "
+                          f"after={fresh_keys} still_present={still}")
+                if not still:
+                    log.info(f"[MFlow] _delete_keyframes: SUCCESS via {sig}")
+                    return True
+        if callable(del_one):
+            for t in times:
+                try:
+                    del_one(t)
+                except Exception as e:
+                    log.info(f"[MFlow] _delete_keyframes: attempt {attempt} DeleteKeyFrame({t}) raised {e!r}")
+            _settle(spline, delay)
+            fresh = get_kf() if callable(get_kf) else None
+            fresh_keys = sorted(fresh.keys()) if isinstance(fresh, dict) else fresh
+            still = _still_present(fresh)
+            log.info(f"[MFlow] _delete_keyframes: attempt {attempt} DeleteKeyFrame loop done, "
+                      f"after={fresh_keys} still_present={still}")
+            if not still:
+                log.info("[MFlow] _delete_keyframes: SUCCESS via DeleteKeyFrame loop")
+                return True
+        if attempt < attempts - 1:
+            _settle(spline, delay)
+
+    if not callable(del_tbl) and not callable(del_one):
+        log.warning("[MFlow] _delete_keyframes: no DeleteKeyFrames/DeleteKeyFrame on object")
+    else:
+        log.warning(f"[MFlow] _delete_keyframes: could not confirm removal of {times}")
+    return False
+
+
 def _call_set_kf(obj, tbl, attempts: int = 3, delay: float = 0.02) -> bool:
     """Commit a keyframe table to Fusion, with a VERIFIED, redundant retry.
 
@@ -737,7 +815,10 @@ def _call_set_kf(obj, tbl, attempts: int = 3, delay: float = 0.02) -> bool:
         if sides:
             expected[k] = sides
 
-    signatures = ((tbl, True), (tbl, False), (tbl,))
+    # Plain single-arg call first — the (tbl, True) "force-create" signature
+    # is the one known to silently drop a handle (see docstring above), so
+    # it is tried only as a fallback if the plain call doesn't verify.
+    signatures = ((tbl,), (tbl, True), (tbl, False))
     call_succeeded = False  # a signature ran without raising, at least once
 
     for attempt in range(attempts):
@@ -1071,6 +1152,8 @@ def apply_steps_kf(spline, t0, v0, t1, v1, n_steps=8, from_start=False) -> bool:
 def apply_overframe(spline, h1: list, h2: list, of_points: list, kf_from: int = 1, kf_to: int = 0) -> bool:
     """Insert overframe keyframes and apply per-segment bezier handles."""
 
+    log.info(f"[MFlow] apply_overframe: called with {len(of_points)} points, kf_from={kf_from}, kf_to={kf_to}")
+
     # ── 1. Read existing keyframe structure ───────────────────────────────
     get_kf_fn = getattr(spline, "GetKeyFrames", None)
     if not callable(get_kf_fn):
@@ -1121,15 +1204,21 @@ def apply_overframe(spline, h1: list, h2: list, of_points: list, kf_from: int = 
 
     # Remove any previously-written OKF intermediate keyframes between the
     # two endpoints so that moving a point and re-applying does not leave
-    # stale duplicate frames in Fusion.
+    # stale duplicate frames. Dropping them from `tbl` alone is not enough —
+    # SetKeyFrames() never deletes a key just because it's absent from the
+    # table — so they must also be explicitly deleted from the live spline.
     end0, end1 = int(round(t0)), int(round(t1))
+    stale_times = []
     for k in list(tbl.keys()):
         try:
             fk = float(k)
             if t0 < fk < t1 and int(round(fk)) not in (end0, end1):
                 del tbl[k]
+                stale_times.append(k)
         except (TypeError, ValueError):
             pass
+    if stale_times and not _delete_keyframes(spline, stale_times):
+        log.warning(f"[MFlow] apply_overframe: failed to delete stale points {stale_times}")
 
     skipped = 0
     for p in of_points:
