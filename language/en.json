@@ -23,6 +23,7 @@
   "toolbar.pulse": "PULSE",
   "toolbar.noise": "NOISE",
   "toolbar.resonance": "RESONANCE",
+  "toolbar.overframe": "OVERKEYFRAME",
   "toolbar.auto": "AUTO",
   "toolbar.compact": "COMPACT",
   "toolbar.refresh_comp": "\u21ba Refresh",
@@ -55,7 +56,7 @@
   "presets.save": "Save curve",
   "presets.delete": "Delete",
 
-  "tab.preview": "PREVIEW",
+  "tab.controls": "CONTROLS",
   "tab.nodes": "NODES",
 
   "preview.title": "PREVIEW",
@@ -76,7 +77,8 @@
   "cp.period": "period",
   "cp.spring_hint": "\u2195 vertical handle = bounce  \u00b7  \u2194 horizontal = duration",
   "cp.elastic_hint": "\u2195 vertical handle = amplitude  \u00b7  \u2194 horizontal = period",
-  "cp.no_params": "No extra params for EASING / OKF.",
+  "cp.no_params": "No extra params for EASING.",
+  "cp.overframe_hint": "add intermediate points along the curve, each with its own tangent handles",
   "cp.decay": "decay",
   "cp.frequency": "frequency",
   "cp.direction_ceiling": "\u25b2 CEILING",

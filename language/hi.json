@@ -17,6 +17,7 @@
   "toolbar.easing": "EASING",
   "toolbar.spring": "SPRING",
   "toolbar.elastic": "ELASTIC",
+  "toolbar.overframe": "OVERKEYFRAME",
   "toolbar.auto": "AUTO",
   "toolbar.compact": "संक्षिप्त",
   "toolbar.refresh_comp": "\u21ba रिफ्रेश",
@@ -44,7 +45,7 @@
   "presets.save": "कर्व सहेजें",
   "presets.delete": "हटाएं",
 
-  "tab.preview": "पूर्वावलोकन",
+  "tab.controls": "नियंत्रण",
   "tab.nodes": "नोड्स",
 
   "preview.title": "पूर्वावलोकन",
@@ -65,7 +66,8 @@
   "cp.period": "काल",
   "cp.spring_hint": "\u2195 ऊर्ध्वाधर हैंडल = उछाल  \u00b7  \u2194 क्षैतिज = अवधि",
   "cp.elastic_hint": "\u2195 ऊर्ध्वाधर हैंडल = आयाम  \u00b7  \u2194 क्षैतिज = काल",
-  "cp.no_params": "EASING / OKF के लिए कोई अतिरिक्त पैरामीटर नहीं।",
+  "cp.no_params": "EASING के लिए कोई अतिरिक्त पैरामीटर नहीं।",
+  "cp.overframe_hint": "वक्र के साथ मध्यवर्ती बिंदु जोड़ें, प्रत्येक का अपना टैंजेंट हैंडल है",
 
   "ctx.overshoot_on": "ओवरशूट: ON",
   "ctx.overshoot_off": "ओवरशूट: OFF",

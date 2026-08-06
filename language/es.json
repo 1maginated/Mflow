@@ -23,6 +23,7 @@
   "toolbar.pulse": "PULSE",
   "toolbar.noise": "NOISE",
   "toolbar.resonance": "RESONANCE",
+  "toolbar.overframe": "OVERKEYFRAME",
   "toolbar.auto": "AUTO",
   "toolbar.compact": "COMPACTO",
   "toolbar.refresh_comp": "\u21ba Actualizar",
@@ -55,7 +56,7 @@
   "presets.save": "Guardar curva",
   "presets.delete": "Eliminar",
 
-  "tab.preview": "VISTA PREVIA",
+  "tab.controls": "CONTROLES",
   "tab.nodes": "NODOS",
 
   "preview.title": "VISTA PREVIA",
@@ -76,7 +77,8 @@
   "cp.period": "período",
   "cp.spring_hint": "\u2195 asa vertical = rebote  \u00b7  \u2194 horizontal = duración",
   "cp.elastic_hint": "\u2195 asa vertical = amplitud  \u00b7  \u2194 horizontal = período",
-  "cp.no_params": "Sin parámetros adicionales para EASING / OKF.",
+  "cp.no_params": "Sin parámetros adicionales para EASING.",
+  "cp.overframe_hint": "agrega puntos intermedios sobre la curva, cada uno con sus propios handles de tangente",
   "cp.decay": "decaimiento",
   "cp.frequency": "frecuencia",
   "cp.direction_ceiling": "\u25b2 TECHO",
