@@ -732,6 +732,7 @@ def _delete_keyframes(spline, times, attempts: int = 3, delay: float = 0.02) -> 
     get_kf = getattr(spline, "GetKeyFrames", None)
     del_tbl = getattr(spline, "DeleteKeyFrames", None)
     del_one = getattr(spline, "DeleteKeyFrame", None)
+    set_kf  = getattr(spline, "SetKeyFrames", None)
 
     before = get_kf() if callable(get_kf) else None
     before_keys = sorted(before.keys()) if isinstance(before, dict) else before
@@ -772,11 +773,31 @@ def _delete_keyframes(spline, times, attempts: int = 3, delay: float = 0.02) -> 
             if not still:
                 log.info("[MFlow] _delete_keyframes: SUCCESS via DeleteKeyFrame loop")
                 return True
+        if callable(set_kf):
+            # SetKeyFrames() is confirmed to actually commit in this build —
+            # try the Lua-table convention where assigning None/nil to a key
+            # removes it, instead of a separate Delete call.
+            for args in (({t: None for t in times}, True), ({t: None for t in times},)):
+                sig = f"SetKeyFrames(None-marker{',True' if len(args) == 2 else ''})"
+                try:
+                    set_kf(*args)
+                except Exception as e:
+                    log.info(f"[MFlow] _delete_keyframes: attempt {attempt} {sig} raised {e!r}")
+                    continue
+                _settle(spline, delay)
+                fresh = get_kf() if callable(get_kf) else None
+                fresh_keys = sorted(fresh.keys()) if isinstance(fresh, dict) else fresh
+                still = _still_present(fresh)
+                log.info(f"[MFlow] _delete_keyframes: attempt {attempt} {sig} did not raise, "
+                          f"after={fresh_keys} still_present={still}")
+                if not still:
+                    log.info(f"[MFlow] _delete_keyframes: SUCCESS via {sig}")
+                    return True
         if attempt < attempts - 1:
             _settle(spline, delay)
 
-    if not callable(del_tbl) and not callable(del_one):
-        log.warning("[MFlow] _delete_keyframes: no DeleteKeyFrames/DeleteKeyFrame on object")
+    if not callable(del_tbl) and not callable(del_one) and not callable(set_kf):
+        log.warning("[MFlow] _delete_keyframes: no DeleteKeyFrames/DeleteKeyFrame/SetKeyFrames on object")
     else:
         log.warning(f"[MFlow] _delete_keyframes: could not confirm removal of {times}")
     return False
