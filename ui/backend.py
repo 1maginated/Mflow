@@ -14,6 +14,7 @@ import logging
 log = logging.getLogger("mflow")
 from core.platform_config import settings_file, themes_dir, bundled_themes_dir, language_dir, win_subprocess_kwargs
 from core.resolve_connection import warmup_fusion_api
+from core.keyframe_remap  import remap_spline_keys
 from core.curve_engine    import (apply_bezier, apply_baked, apply_steps_kf,
                                    apply_overframe, bake_oscillator,
                                    bake_elastic_penner, bake_elastic_out,
@@ -21,7 +22,7 @@ from core.curve_engine    import (apply_bezier, apply_baked, apply_steps_kf,
                                    bake_noise, bake_resonance, OverframePoint,
                                    bake_labs_slot, blend_baked, concat_labs_segments,
                                    _numeric_times, derive_squash_stretch,
-                                   eval_bezier)
+                                   eval_bezier, _kf_scalar, _lookup_kf_entry)
 
 
 # ── Squash & stretch input resolution ─────────────────────────────────────────
@@ -139,6 +140,7 @@ class Backend(QObject):
     _conn_changed_sig   = Signal(bool, str)  # internal: thread-safe connection_changed from workers
     _scan_done_sig      = Signal(object)     # internal: thread-safe pythons_scanned from ScanWorker
     curve_state_changed = Signal(str)        # full curve state JSON — dock windows sync from this
+    curve_resynced      = Signal(str)        # JSON {tool, inp_id, h1, h2} — OKF handle resync result
     flip_requested      = Signal()           # dock asks main window to run flipAll()
 
     def __init__(self, window, comp=None, fusion_app=None, resolve=None, parent=None):
@@ -259,6 +261,12 @@ class Backend(QObject):
         # than a persistent global switch like Auto-apply.
         self._squash_stretch_enabled = bool(self._settings.get("squash_stretch_enabled", False))
         self._squash_stretch_intensity = float(self._settings.get("squash_stretch_intensity", 1.0))
+        self._stagger_enabled  = bool(self._settings.get("stagger_enabled", False))
+        self._stagger_amount   = int(self._settings.get("stagger_amount", 0))
+        self._stagger_order    = {}    # {tool_name: order_index}, set from the node panel
+        self._stagger_baseline = {}    # {"tool::inp": [original_times, sorted]} — recorded once,
+                                        # every apply targets baseline+offset directly so repeated
+                                        # Applies with the same amount are a no-op, not a further shift
         self._squash_squash_intensity  = float(self._settings.get("squash_squash_intensity", 1.0))
         self._squash_invert = False  # swaps which axis gets stretch vs squash
         self._python_scan_cache = None  # cached result of scan_pythons()
@@ -1639,6 +1647,71 @@ class Backend(QObject):
     def _t_key(t):
         return int(round(float(t)))
 
+    @staticmethod
+    def _okf_extract_handle(entry, side, t0, dt, v0, dv):
+        """Read a normalized [dx,dy] handle (same convention as self._h1/
+        self._h2) back out of a raw Fusion RH/LH sub-dict. Returns None if
+        the entry doesn't carry that side, or the range is degenerate —
+        callers must keep the JS-supplied handle in that case."""
+        raw = entry.get(side) if isinstance(entry, dict) else None
+        if not isinstance(raw, dict):
+            return None
+        t_abs = raw.get(1, raw.get("1"))
+        v_abs = raw.get(2, raw.get("2"))
+        if t_abs is None or v_abs is None or abs(dt) < 1e-9 or abs(dv) < 1e-9:
+            return None
+        try:
+            return [(float(t_abs) - t0) / dt, (float(v_abs) - v0) / dv]
+        except (TypeError, ValueError):
+            return None
+
+    def _apply_stagger_shift(self, spline, offset, tool_name, inp_id):
+        """Move `spline`'s keyframes to sit at `offset` frames from their
+        ORIGINAL positions — not from wherever they currently are. The
+        original layout is captured once per spline (first time stagger
+        touches it this session) into self._stagger_baseline and reused on
+        every later Apply, so re-applying with the same amount is a no-op
+        and changing the amount always recomputes from the true original,
+        never compounding. If the keyframe count changed since the baseline
+        was captured (points added/removed by hand), the baseline is
+        considered stale and recaptured from the current state instead.
+        """
+        try:
+            kf = spline.GetKeyFrames()
+        except Exception as e:
+            log.warning(f"[MFlow] _apply_stagger_shift: GetKeyFrames failed on "
+                        f"'{tool_name}::{inp_id}': {e}")
+            return
+        if not isinstance(kf, dict) or not kf:
+            return
+        key = f"{tool_name}::{inp_id}"
+        current_times = sorted(float(t) for t in kf.keys())
+        baseline = self._stagger_baseline.get(key)
+        if baseline is None or len(baseline) != len(current_times):
+            baseline = current_times
+            self._stagger_baseline[key] = baseline
+            log.info(f"[MFlow] _apply_stagger_shift: '{key}' captured new baseline={baseline}")
+
+        target_times = [t + offset for t in baseline]
+        mapping = {}
+        for old_t in kf.keys():
+            old_f = float(old_t)
+            idx = min(range(len(baseline)), key=lambda i: abs(baseline[i] - old_f))
+            new_t = target_times[idx]
+            if abs(new_t - old_f) > 1e-6:
+                mapping[old_t] = new_t
+        if not mapping:
+            log.info(f"[MFlow] _apply_stagger_shift: '{key}' already at offset={offset}, nothing to move")
+            return
+        result = remap_spline_keys(spline, mapping)
+        log.info(f"[MFlow] _apply_stagger_shift: '{key}' offset={offset} "
+                 f"baseline={baseline} ok={result.ok} msg={result.message}")
+
+    @Slot()
+    def reset_stagger_baseline(self):
+        self._stagger_baseline = {}
+        log.info("[Stagger] baseline reset")
+
     def _register_okf_points(self, tool_name, inp_id, spline, before_times):
         """Diff the spline's keyframe times against a pre-apply snapshot and
         register whatever is new under this key. Reading back from the live
@@ -1705,10 +1778,10 @@ class Backend(QObject):
             times = []
         n = len(times)
         if n < 2:
-            return []
+            return [], None, None
         all_pairs = [(i + 1, i + 2) for i in range(n - 1)]
         if scope == 'all':
-            return all_pairs
+            return all_pairs, None, None
         # Find which segment the playhead sits in
         seg_idx = None
         if playhead is not None:
@@ -1718,7 +1791,7 @@ class Backend(QObject):
                     break
         if seg_idx is None:
             if self._precise_playhead or playhead is None:
-                return []   # strict mode: playhead must be inside a segment
+                return [], None, None   # strict mode: playhead must be inside a segment
             # Fuzzy mode (default): snap to the nearest segment boundary.
             # This is the "closest keyframes" behaviour — if the playhead is
             # before the first keyframe we use the first segment; if it's after
@@ -1741,6 +1814,7 @@ class Backend(QObject):
                       playhead, seg_idx+1, seg_idx+2)
         if scope == 'single':
             lo, hi = seg_idx, seg_idx + 1
+            resync_h1 = resync_h2 = None
             if self._mode == "overframe" and okf_key:
                 reg = self._okf_registry.get(okf_key)
                 if reg:
@@ -1752,12 +1826,26 @@ class Backend(QObject):
                         log.info(f"[MFlow] _playhead_segments: widened past OKF points "
                                   f"key={okf_key} raw=({seg_idx+1},{seg_idx+2}) "
                                   f"widened=({lo+1},{hi+1}) registry={sorted(reg)}")
-            return [(lo + 1, hi + 1)]
+                        # JS's h1/h2 were computed for the RAW (narrow) segment
+                        # it thinks it's editing — not the true widened boundary,
+                        # which already carries real tangents written by an
+                        # earlier apply_overframe call. Read those back instead
+                        # of letting the stale JS values overwrite them.
+                        k0, k1 = times[lo], times[hi]
+                        e0, e1 = _lookup_kf_entry(kf, k0), _lookup_kf_entry(kf, k1)
+                        v0, v1 = _kf_scalar(e0), _kf_scalar(e1)
+                        if e0 is not None and e1 is not None and v0 is not None and v1 is not None:
+                            t0f, t1f, dtf, dvf = float(k0), float(k1), float(k1) - float(k0), v1 - v0
+                            resync_h1 = self._okf_extract_handle(e0, "RH", t0f, dtf, v0, dvf)
+                            resync_h2 = self._okf_extract_handle(e1, "LH", t0f, dtf, v0, dvf)
+                            log.info(f"[MFlow] _playhead_segments: resynced handles "
+                                      f"h1={resync_h1} h2={resync_h2}")
+            return [(lo + 1, hi + 1)], resync_h1, resync_h2
         if scope == 'playhead_behind':
-            return all_pairs[:seg_idx + 1]
+            return all_pairs[:seg_idx + 1], None, None
         if scope == 'playhead_ahead':
-            return all_pairs[seg_idx:]
-        return [all_pairs[seg_idx]]   # safe fallback
+            return all_pairs[seg_idx:], None, None
+        return [all_pairs[seg_idx]], None, None   # safe fallback
 
     @Slot(str)
     def apply_curve_playhead(self, scope: str = "single"):
@@ -1985,6 +2073,29 @@ class Backend(QObject):
             return
         self._squash_stretch_intensity = max(0.0, min(3.0, value))
 
+    @Slot(bool)
+    def set_stagger_enabled(self, enabled: bool):
+        self._stagger_enabled = bool(enabled)
+        log.info("[Stagger] %s", "enabled" if enabled else "disabled")
+
+    @Slot(int)
+    def set_stagger_amount(self, value: int):
+        try:
+            self._stagger_amount = int(value)
+        except (TypeError, ValueError):
+            return
+
+    @Slot(str, int)
+    def set_stagger_order(self, tool_name: str, order: int):
+        try:
+            self._stagger_order[str(tool_name)] = int(order)
+        except (TypeError, ValueError):
+            return
+
+    @Slot(str)
+    def clear_stagger_order(self, tool_name: str):
+        self._stagger_order.pop(str(tool_name), None)
+
     @Slot(float)
     def set_squash_squash_intensity(self, value: float):
         try:
@@ -2141,22 +2252,29 @@ class Backend(QObject):
         try:
             self._comp.StartUndo("MFlow: Apply")
             self._comp.Lock()
-            for tool_obj, inp_dict in work_items:
+            for _order_idx, (tool_obj, inp_dict) in enumerate(work_items):
                 tool_names.append(tool_obj.Name)
+                stagger_offset = 0
+                if self._stagger_enabled and self._stagger_amount:
+                    order = self._stagger_order.get(tool_obj.Name, _order_idx)
+                    stagger_offset = order * self._stagger_amount
                 for inp_id, meta in inp_dict.items():
                     spline = self._get_spline(meta["input_obj"])
                     if spline is None:
                         no_spline += 1
                         log.warning(f"[MFlow] _do_apply: no BezierSpline for '{inp_id}' on '{tool_obj.Name}'")
                         continue
+                    if stagger_offset:
+                        self._apply_stagger_shift(spline, stagger_offset, tool_obj.Name, inp_id)
                     if self._use_playhead:
                         # scope may be 'single','playhead_behind','playhead_ahead','all'
                         ph_scope = scope if scope in (
                             'single','playhead_behind','playhead_ahead','all'
                         ) else 'single'
                         _saved_from, _saved_to = self._kf_from, self._kf_to
+                        _saved_h1,   _saved_h2 = self._h1, self._h2
                         okf_key = f"{tool_obj.Name}::{inp_id}"
-                        segs = self._playhead_segments(spline, ph_scope, okf_key)
+                        segs, resync_h1, resync_h2 = self._playhead_segments(spline, ph_scope, okf_key)
                         if not segs:
                             no_segment += 1
                             log.info("[Playhead] '%s' on '%s' — playhead not "
@@ -2173,15 +2291,26 @@ class Backend(QObject):
                         # PolyPath / normalized parameters).
                         self._kf_from = segs[0][0]
                         self._kf_to   = segs[-1][1]
+                        if resync_h1 is not None:
+                            self._h1 = resync_h1
+                        if resync_h2 is not None:
+                            self._h2 = resync_h2
                         before_times = self._okf_snapshot_times(spline) if self._mode == "overframe" else None
                         try:
                             ok = self._apply_one(spline, fps)
                         finally:
                             self._kf_from, self._kf_to = _saved_from, _saved_to
+                            self._h1,      self._h2    = _saved_h1,   _saved_h2
                         if ok:
                             applied += 1
                             if self._mode == "overframe":
                                 self._register_okf_points(tool_obj.Name, inp_id, spline, before_times)
+                            if resync_h1 is not None or resync_h2 is not None:
+                                self.curve_resynced.emit(json.dumps({
+                                    "tool": tool_obj.Name, "inp_id": inp_id,
+                                    "h1": resync_h1 if resync_h1 is not None else _saved_h1,
+                                    "h2": resync_h2 if resync_h2 is not None else _saved_h2,
+                                }))
                         else:
                             failed += 1
                     else:
@@ -2211,9 +2340,10 @@ class Backend(QObject):
 
         names_str = ", ".join(tool_names) if tool_names else "?"
         ss_suffix = (" \u2014 Squash & Stretch: " + "; ".join(squash_stretch_msgs)) if squash_stretch_msgs else ""
+        stagger_suffix = " \u2014 Stagger applied" if (self._stagger_enabled and self._stagger_amount) else ""
         if applied:
             extra = f" ({no_segment} skipped — playhead outside their keyframe range)" if no_segment else ""
-            self.apply_done.emit(True, f"Applied to {applied} input(s) on: {names_str}{extra}{ss_suffix}")
+            self.apply_done.emit(True, f"Applied to {applied} input(s) on: {names_str}{extra}{ss_suffix}{stagger_suffix}")
         elif no_segment > 0 and failed == 0 and no_spline == 0:
             self.apply_done.emit(False,
                 "Playhead isn't inside a keyframe segment \u2014 move it between "

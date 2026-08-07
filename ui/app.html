@@ -85,6 +85,7 @@ body.compact #preset-panel,body.compact #right-panel,body.compact #params-sideba
 body.compact #comp-selector{display:none!important}
 body.compact #curve-wrap{flex:1}
 body.compact #kf-range-widget{display:none!important}
+body.compact #stagger-widget{display:none!important}
 /* Panels button toggles preset-panel/right-panel, which are already force-hidden above —
    keeping it visible would be a dead control. Extras dropdown duplicates the EASING/SPRING/
    ELASTIC/BOUNCE toolbar buttons it sits next to, so it goes too for a tighter compact bar. */
@@ -442,6 +443,23 @@ body.compact #version{display:none!important}
 .kfr-btn:hover{opacity:1;background:var(--hl-low)}
 .kfr-val{font-size:13px;font-weight:800;color:var(--accent);min-width:16px;text-align:center;line-height:1}
 .kfr-sep{font-size:9px;color:var(--hl-med);padding:0 1px}
+
+/* ── Stagger widget ── */
+#stagger-widget{display:flex;align-items:center;gap:4px;border:1.5px solid var(--border);
+  border-radius:var(--r);padding:3px 8px;flex-shrink:0;transition:border-color .15s}
+#stagger-widget.active{border-color:var(--accent)}
+.stagger-input{width:26px;font-size:13px;font-weight:800;color:var(--accent);text-align:center;
+  line-height:1;background:transparent;border:none;font-family:inherit;-moz-appearance:textfield}
+.stagger-input::-webkit-inner-spin-button,.stagger-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.stagger-input:focus{outline:none}
+
+/* ── Per-node stagger order (scan tree) ── */
+.scan-stagger-ord{display:none;width:22px;font-size:9px;text-align:center;background:var(--overlay);
+  border:1px solid var(--border);border-radius:2px;color:var(--accent);font-family:inherit;
+  margin-left:6px;flex-shrink:0;-moz-appearance:textfield}
+.scan-stagger-ord::-webkit-inner-spin-button,.scan-stagger-ord::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.scan-stagger-ord:focus{outline:none;border-color:var(--accent)}
+body.stagger-active .scan-stagger-ord{display:inline-block}
 
 /* ── HSV Color Picker ── */
 #clr-picker{display:none;position:fixed;z-index:700;background:var(--overlay);
@@ -1422,6 +1440,13 @@ try {
       </div>
     </div>
   </div>
+  <div id="stagger-widget" title="Stagger: frames per node, from original position (double-click to reset baseline)" ondblclick="resetStaggerBaseline()">
+    <span class="kfr-lbl" data-i18n="bottom.stagger">STAGGER</span>
+    <button class="kfr-btn" onclick="staggerStep(-1)">◀</button>
+    <input class="stagger-input" id="stagger-amount" type="number" value="0" step="1"
+           oninput="onStaggerAmountChange()" onclick="event.stopPropagation()">
+    <button class="kfr-btn" onclick="staggerStep(1)">▶</button>
+  </div>
   <button id="btn-aall" onclick="applySelected()" data-i18n="bottom.apply_selected">APPLY SELECTED</button>
   <button id="btn-apply" onclick="applyWithModifiers(event)"><svg style="width:13px;height:13px;margin-right:4px;flex-shrink:0" viewBox="0 0 24 24" fill="currentColor"><path d="M11 17v2H9v2H7V3h2v2h2v2h2v2h2v2h2v2h-2v2h-2v2z"/></svg><span id="apply-btn-lbl">APPLY</span></button>
 </div>
@@ -1976,6 +2001,7 @@ let autoApply     = false;
 let allPresets    = [];
 let selIdx        = -1;
 let selInpId      = null;
+let _curToolName  = null;
 let paramsOpen    = false;
 let compact       = false;
 let lookup        = Array.from({length:LN+1}, (_,i) => i/LN);
@@ -2262,6 +2288,7 @@ document.addEventListener('DOMContentLoaded', () => {
         //    pushState guard prevents the dock from re-emitting set_curve_state,
         //    so this does NOT create a feedback loop
         backend.curve_state_changed.connect(json => _loadDockState(json));
+      if (backend.curve_resynced) backend.curve_resynced.connect(json => _onCurveResynced(json));
       }
     });
   } else {
@@ -2574,6 +2601,15 @@ function _loadDockState(json) {
   } catch(e) { console.error('[dock] _loadDockState error:', e); }
 }
 
+function _onCurveResynced(json) {
+  try {
+    const d = JSON.parse(json);
+    if (!d || d.tool !== _curToolName || d.inp_id !== selInpId) return;
+    if (Array.isArray(d.h1)) h1 = d.h1;
+    if (Array.isArray(d.h2)) h2 = d.h2;
+    scheduleDraw();
+  } catch (e) { console.error('[Curve] _onCurveResynced error:', e); }
+}
 function pushState() {
   updateLookup();
   updateStatus();
@@ -4482,6 +4518,7 @@ function renderParamsTree(data) {
 }
 function renderInputsList(data) {
   const c=$('inp-list'); if(!c)return; c.innerHTML='';
+  _curToolName = data && data.name ? data.name : null;
   const inputs=data&&data.inputs?data.inputs:{};
   const keys=Object.keys(inputs);
   if (!keys.length) {
@@ -4782,7 +4819,18 @@ function _buildScanToolRow(toolName, col, list) {
   const chk = document.createElement('div'); chk.className = 'scan-tool-chk';
   const lbl = document.createElement('span'); lbl.className = 'scan-tool-lbl'; lbl.textContent = toolName;
   const cnt = document.createElement('span'); cnt.className = 'scan-tool-cnt';
-  row.appendChild(caret); row.appendChild(chk); row.appendChild(lbl); row.appendChild(cnt);
+  const ord = document.createElement('input'); ord.className = 'scan-stagger-ord';
+  ord.type = 'number'; ord.step = '1'; ord.placeholder = '—';
+  ord.title = 'Stagger order for this node (defaults to list position)';
+  ord.onclick = e => e.stopPropagation();
+  ord.oninput = () => {
+    const raw = ord.value.trim();
+    if (!backend) return;
+    if (raw === '') { if (backend.clear_stagger_order) backend.clear_stagger_order(toolName); return; }
+    const n = parseInt(raw, 10);
+    if (!isNaN(n) && backend.set_stagger_order) backend.set_stagger_order(toolName, n);
+  };
+  row.appendChild(caret); row.appendChild(chk); row.appendChild(lbl); row.appendChild(cnt); row.appendChild(ord);
 
   const childrenWrap = document.createElement('div'); childrenWrap.className = 'scan-children';
   const childrenInner = document.createElement('div'); childrenInner.className = 'scan-children-inner';
@@ -4816,7 +4864,7 @@ function _buildScanToolRow(toolName, col, list) {
   caret.classList.toggle('expanded', expanded);
   childrenWrap.classList.toggle('expanded', expanded);
 
-  return { row, caret, chk, lbl, cnt, childrenWrap, childrenInner, rows: {}, _idsKey: null };
+  return { row, caret, chk, lbl, cnt, ord, childrenWrap, childrenInner, rows: {}, _idsKey: null };
 }
 function _refreshScanToolSel(toolName, allInpIds, rec) {
   if (!rec) return;
@@ -5402,6 +5450,30 @@ function cselSetValue(wrapperId, value) {
     o.classList.toggle('active', active);
     if (active && label) label.textContent = o.textContent;
   });
+}
+function staggerStep(delta) {
+  const el = $('stagger-amount');
+  let v = parseInt(el.value, 10); if (isNaN(v)) v = 0;
+  el.value = v + delta;
+  onStaggerAmountChange();
+}
+function onStaggerAmountChange() {
+  const el = $('stagger-amount');
+  let v = parseInt(el.value, 10); if (isNaN(v)) v = 0;
+  el.value = v;
+  const active = v !== 0;
+  $('stagger-widget').classList.toggle('active', active);
+  document.body.classList.toggle('stagger-active', active);
+  if (backend) {
+    if (backend.set_stagger_amount)  { try { backend.set_stagger_amount(v); } catch (e) {} }
+    if (backend.set_stagger_enabled) { try { backend.set_stagger_enabled(active); } catch (e) {} }
+  }
+}
+function resetStaggerBaseline() {
+  if (backend && backend.reset_stagger_baseline) {
+    try { backend.reset_stagger_baseline(); } catch (e) {}
+    setStatus('Stagger baseline reset — next Apply uses current positions as the new origin', 'var(--accent)', true);
+  }
 }
 function toggleSquashStretchMenu(e) {
   if (e) e.stopPropagation();
