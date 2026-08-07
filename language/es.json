@@ -116,6 +116,7 @@
   "bottom.from": "DESDE",
   "bottom.to": "HASTA",
   "bottom.apply_selected": "APLICAR SELECCIONADOS",
+  "bottom.stagger": "ESCALONAR",
   "bottom.apply": "APLICAR",
 
   "scan.placeholder": "Haz clic en ESCANEAR TODO para encontrar\ntodos los nodos animados",

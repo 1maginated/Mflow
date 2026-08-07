@@ -116,6 +116,7 @@
   "bottom.from": "FROM",
   "bottom.to": "TO",
   "bottom.apply_selected": "APPLY SELECTED",
+  "bottom.stagger": "STAGGER",
   "bottom.apply": "APPLY",
 
   "scan.placeholder": "Click SCAN ALL to find\nall animated nodes",
