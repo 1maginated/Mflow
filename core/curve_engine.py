@@ -710,15 +710,18 @@ def _delete_keyframes(spline, times, attempts: int = 3, delay: float = 0.02) -> 
     SetKeyFrames() only adds/updates keys present in the table passed to
     it — a key simply absent from that table is NOT removed from Fusion.
     Explicit deletion is required for that, which is what this function
-    does. Tries the known DeleteKeyFrames() table signature first, falls
-    back to a per-key DeleteKeyFrame() loop, and confirms via a fresh
-    GetKeyFrames() read that every requested time is actually gone before
-    declaring success — same "never trust a non-raising call" discipline
-    as _call_set_kf().
+    does.
 
-    Every attempt is logged at INFO so this can be verified empirically
-    against live Fusion (see mflow.log / session log) without a separate
-    test script.
+    The confirmed-live signature is DeleteKeyFrames(time) — ONE scalar
+    time per call, looped — not a batch dict/list in a single call. The
+    batch forms are kept as fallbacks in case a given node/spline type
+    behaves differently, but the per-time loop is tried first.
+
+    Confirms via a fresh GetKeyFrames() read that every requested time is
+    actually gone before declaring success — same "never trust a
+    non-raising call" discipline as _call_set_kf(). Every attempt is
+    logged at INFO so this can be verified empirically against live
+    Fusion (see mflow.log / session log) without a separate test script.
     """
     times = [t for t in times]
     if not times:
@@ -732,7 +735,6 @@ def _delete_keyframes(spline, times, attempts: int = 3, delay: float = 0.02) -> 
     get_kf = getattr(spline, "GetKeyFrames", None)
     del_tbl = getattr(spline, "DeleteKeyFrames", None)
     del_one = getattr(spline, "DeleteKeyFrame", None)
-    set_kf  = getattr(spline, "SetKeyFrames", None)
 
     before = get_kf() if callable(get_kf) else None
     before_keys = sorted(before.keys()) if isinstance(before, dict) else before
@@ -742,6 +744,23 @@ def _delete_keyframes(spline, times, attempts: int = 3, delay: float = 0.02) -> 
 
     for attempt in range(attempts):
         if callable(del_tbl):
+            # Primary: one scalar time per call, looped — confirmed live
+            # in a sibling project against this same Fusion API.
+            for t in times:
+                try:
+                    del_tbl(t)
+                except Exception as e:
+                    log.info(f"[MFlow] _delete_keyframes: attempt {attempt} DeleteKeyFrames({t}) raised {e!r}")
+            _settle(spline, delay)
+            fresh = get_kf() if callable(get_kf) else None
+            fresh_keys = sorted(fresh.keys()) if isinstance(fresh, dict) else fresh
+            still = _still_present(fresh)
+            log.info(f"[MFlow] _delete_keyframes: attempt {attempt} DeleteKeyFrames(scalar) loop done, "
+                      f"after={fresh_keys} still_present={still}")
+            if not still:
+                log.info("[MFlow] _delete_keyframes: SUCCESS via DeleteKeyFrames(scalar) loop")
+                return True
+            # Fallbacks: batch forms, in case this node/spline type differs.
             for args in (({t: True for t in times},), (list(times),)):
                 sig = "DeleteKeyFrames(dict)" if isinstance(args[0], dict) else "DeleteKeyFrames(list)"
                 try:
@@ -773,31 +792,11 @@ def _delete_keyframes(spline, times, attempts: int = 3, delay: float = 0.02) -> 
             if not still:
                 log.info("[MFlow] _delete_keyframes: SUCCESS via DeleteKeyFrame loop")
                 return True
-        if callable(set_kf):
-            # SetKeyFrames() is confirmed to actually commit in this build —
-            # try the Lua-table convention where assigning None/nil to a key
-            # removes it, instead of a separate Delete call.
-            for args in (({t: None for t in times}, True), ({t: None for t in times},)):
-                sig = f"SetKeyFrames(None-marker{',True' if len(args) == 2 else ''})"
-                try:
-                    set_kf(*args)
-                except Exception as e:
-                    log.info(f"[MFlow] _delete_keyframes: attempt {attempt} {sig} raised {e!r}")
-                    continue
-                _settle(spline, delay)
-                fresh = get_kf() if callable(get_kf) else None
-                fresh_keys = sorted(fresh.keys()) if isinstance(fresh, dict) else fresh
-                still = _still_present(fresh)
-                log.info(f"[MFlow] _delete_keyframes: attempt {attempt} {sig} did not raise, "
-                          f"after={fresh_keys} still_present={still}")
-                if not still:
-                    log.info(f"[MFlow] _delete_keyframes: SUCCESS via {sig}")
-                    return True
         if attempt < attempts - 1:
             _settle(spline, delay)
 
-    if not callable(del_tbl) and not callable(del_one) and not callable(set_kf):
-        log.warning("[MFlow] _delete_keyframes: no DeleteKeyFrames/DeleteKeyFrame/SetKeyFrames on object")
+    if not callable(del_tbl) and not callable(del_one):
+        log.warning("[MFlow] _delete_keyframes: no DeleteKeyFrames/DeleteKeyFrame on object")
     else:
         log.warning(f"[MFlow] _delete_keyframes: could not confirm removal of {times}")
     return False
