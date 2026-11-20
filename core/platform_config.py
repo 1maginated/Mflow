@@ -136,7 +136,141 @@ def resolve_module_paths(custom: str = "") -> list:
         paths.insert(0, custom)
     return paths
 
+def _running_resolve_exe_win() -> str:
+    """Full path of a running Resolve.exe (Windows), or "" if none / not readable.
+    Uses only kernel32 via ctypes: no psutil, no wmic, no subprocess, so it is
+    fast and works from pythonw without flashing a console."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                        ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_size_t),
+                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD),
+                        ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                        ("szExeFile", wintypes.WCHAR * 260)]
+
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.OpenProcess.restype = wintypes.HANDLE
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return ""
+        pids = []
+        try:
+            pe = PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = k32.Process32FirstW(snap, ctypes.byref(pe))
+            while ok:
+                if pe.szExeFile.lower() == "resolve.exe":
+                    pids.append(pe.th32ProcessID)
+                ok = k32.Process32NextW(snap, ctypes.byref(pe))
+        finally:
+            k32.CloseHandle(snap)
+        for pid in pids:
+            h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                continue
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                size = wintypes.DWORD(len(buf))
+                if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                    return buf.value
+            finally:
+                k32.CloseHandle(h)
+    except Exception:
+        pass
+    return ""
+
+
+def _win_resolve_dir_candidates() -> list:
+    """Likely Resolve install folders on Windows, best guess first.
+    Resolve can be installed on any drive / folder (e.g. D:\\Davinci Resolve),
+    so the hard-coded Program Files path is only one of several candidates."""
+    cands = []
+    # 1. Explicit override: Blackmagic's documented RESOLVE_SCRIPT_LIB variable
+    lib = os.environ.get("RESOLVE_SCRIPT_LIB", "").strip().strip('"')
+    if lib:
+        cands.append(os.path.dirname(lib))
+    # 2. The Resolve that is actually running right now (the one we must talk to)
+    exe = _running_resolve_exe_win()
+    if exe:
+        cands.append(os.path.dirname(exe))
+    # 3. Standard and common custom locations on every fixed drive
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    cands += [os.path.join(pf, "Blackmagic Design", "DaVinci Resolve"),
+              r"C:\Program Files (x86)\Blackmagic Design\DaVinci Resolve"]
+    for d in "CDEFGH":
+        root = f"{d}:\\"
+        if not os.path.isdir(root):
+            continue
+        for sub in ("Program Files\\Blackmagic Design\\DaVinci Resolve",
+                    "Blackmagic Design\\DaVinci Resolve",
+                    "DaVinci Resolve", "DaVinci Resolve Studio", "Resolve"):
+            cands.append(root + sub)
+    out, seen = [], set()
+    for c in cands:
+        k = os.path.normcase(os.path.normpath(c))
+        if k not in seen:
+            seen.add(k)
+            out.append(c)
+    return out
+
+
+_RESOLVE_DIR_CACHE = None
+
+
+def resolve_install_dir() -> str:
+    """Folder that holds Resolve.exe + fusionscript.dll, or "" if not found."""
+    global _RESOLVE_DIR_CACHE
+    if _RESOLVE_DIR_CACHE and os.path.isfile(os.path.join(_RESOLVE_DIR_CACHE, "fusionscript.dll")):
+        return _RESOLVE_DIR_CACHE
+    if _PLAT != "Windows":
+        return ""
+    for c in _win_resolve_dir_candidates():
+        if os.path.isfile(os.path.join(c, "fusionscript.dll")) and \
+           os.path.isfile(os.path.join(c, "Resolve.exe")):
+            _RESOLVE_DIR_CACHE = c
+            return c
+    return ""
+
+
+def ensure_resolve_env() -> str:
+    """Point DaVinciResolveScript at the real Resolve install and make its DLLs
+    loadable. Blackmagic's DaVinciResolveScript.py only falls back to
+    C:\\Program Files when RESOLVE_SCRIPT_LIB is unset, which breaks any install
+    on another drive. Safe to call repeatedly. Returns the install dir or ""."""
+    if _PLAT != "Windows":
+        return ""
+    rdir = resolve_install_dir()
+    if not rdir:
+        return ""
+    lib = os.path.join(rdir, "fusionscript.dll")
+    cur = os.environ.get("RESOLVE_SCRIPT_LIB", "").strip().strip('"')
+    if not cur or not os.path.isfile(cur):
+        os.environ["RESOLVE_SCRIPT_LIB"] = lib
+    api = os.environ.get("RESOLVE_SCRIPT_API", "").strip()
+    if not api or not os.path.isdir(api):
+        os.environ["RESOLVE_SCRIPT_API"] = os.path.join(
+            os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
+            "Blackmagic Design", "DaVinci Resolve", "Support", "Developer", "Scripting")
+    if rdir.lower() not in os.environ.get("PATH", "").lower():
+        os.environ["PATH"] = rdir + os.pathsep + os.environ.get("PATH", "")
+    try:
+        os.add_dll_directory(rdir)
+    except (AttributeError, OSError):
+        pass
+    return rdir
+
+
 def fusionscript_path() -> str:
+    if _PLAT == "Windows":
+        rdir = resolve_install_dir()
+        if rdir:
+            return os.path.join(rdir, "fusionscript.dll")
     for p in FUSIONSCRIPT_PATHS.get(_PLAT, []):
         if os.path.exists(p):
             return p

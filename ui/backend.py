@@ -1184,10 +1184,18 @@ class Backend(QObject):
         if comp is None:
             return ""
 
+        # Resolve 21 reports COMPS_FileName as a bare Fusion path-map such as
+        # "Templates:" for timeline comps — that's not a real name, skip it.
+        def _is_real(v):
+            if not (v and isinstance(v, str) and v.strip()):
+                return False
+            s = v.strip()
+            return not (s.endswith(":") and "\\" not in s and "/" not in s)
+
         # 1. Direct attribute — works on Fusion standalone
         try:
             v = comp.GetAttrs("COMPS_FileName")
-            if v and isinstance(v, str) and v.strip():
+            if _is_real(v):
                 import os as _os
                 return _os.path.splitext(_os.path.basename(v.strip()))[0]
         except Exception:
@@ -1197,7 +1205,7 @@ class Backend(QObject):
             if isinstance(attrs, dict):
                 for key in ("COMPS_FileName", "COMPS_Name", "CompName"):
                     v = attrs.get(key)
-                    if v and isinstance(v, str) and v.strip():
+                    if _is_real(v):
                         return v.strip()
         except Exception:
             pass
@@ -2169,9 +2177,21 @@ class Backend(QObject):
 
         fps = self._fps
         try:
-            fps = float(self._comp.GetAttrs().get("COMPN_FPS", fps))
+            _cfps = self._comp.GetAttrs().get("COMPN_FPS")
+            if _cfps and float(_cfps) > 0:
+                fps = float(_cfps)
+            elif self._resolve:
+                # Resolve 21 timeline comps no longer expose COMPN_FPS — use the
+                # project's timeline frame rate instead of the 24 fps fallback.
+                _proj = self._resolve.GetProjectManager().GetCurrentProject()
+                _tl = _proj.GetCurrentTimeline() if _proj else None
+                _tfps = (_tl.GetSetting("timelineFrameRate") if _tl else None) or \
+                        (_proj.GetSetting("timelineFrameRate") if _proj else None)
+                if _tfps and float(_tfps) > 0:
+                    fps = float(_tfps)
         except Exception:
             pass
+        log.debug("[Apply] using fps=%s", fps)
 
         if self._watcher is None:
             self.apply_done.emit(False, "Watcher not running")

@@ -128,15 +128,13 @@ def _setup_env():
         os.environ["PATH"] = os.pathsep.join(
             p for p in parts if "WindowsApps" not in p
         )
-        # DaVinci Resolve DLL directory
-        for rdir in [
-            r"C:\Program Files\Blackmagic Design\DaVinci Resolve",
-            r"C:\Program Files (x86)\Blackmagic Design\DaVinci Resolve",
-        ]:
-            if os.path.isdir(rdir) and rdir not in os.environ.get("PATH", ""):
-                os.environ["PATH"] = rdir + os.pathsep + os.environ["PATH"]
-                try: os.add_dll_directory(rdir)
-                except (AttributeError, OSError): pass
+        # DaVinci Resolve install (any drive/folder) -> RESOLVE_SCRIPT_LIB + DLL dir
+        try:
+            from core.platform_config import ensure_resolve_env
+            _rdir = ensure_resolve_env()
+            log.info("[Env] Resolve install dir: %s", _rdir or "(not found)")
+        except Exception as _e:
+            log.warning("[Env] Could not locate Resolve install: %s", _e)
     elif sys.platform == "darwin":
         resolve_lib = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries"
         if os.path.isdir(resolve_lib):

@@ -160,20 +160,13 @@ def get_resolve(custom_path: str = ""):
             "WindowsApps" not in p and
             "windowsapps" not in p.lower()
         )
-        resolve_dirs = [
-            r"C:\Program Files\Blackmagic Design\DaVinci Resolve",
-            r"C:\Program Files (x86)\Blackmagic Design\DaVinci Resolve",
-        ]
-        for rdir in resolve_dirs:
-            if os.path.isdir(rdir):
-                log.info("[get_resolve] Found Resolve dir: %s", rdir)
-                if rdir not in os.environ.get("PATH", ""):
-                    os.environ["PATH"] = rdir + os.pathsep + os.environ["PATH"]
-                try: os.add_dll_directory(rdir)
-                except (AttributeError, OSError): pass
-                break
+        from core.platform_config import ensure_resolve_env
+        rdir = ensure_resolve_env()
+        if rdir:
+            log.info("[get_resolve] Found Resolve dir: %s (RESOLVE_SCRIPT_LIB=%s)",
+                     rdir, os.environ.get("RESOLVE_SCRIPT_LIB"))
         else:
-            log.warning("[get_resolve] Resolve install dir not found in standard locations")
+            log.warning("[get_resolve] Resolve install dir not found (is Resolve running?)")
 
     import builtins
     from collections import OrderedDict as _OD
@@ -563,9 +556,18 @@ class ResolveWatcher(QObject):
             end  = round(attrs.get("COMPN_GlobalEnd", -1), 3)
             fps  = round(attrs.get("COMPN_FPS", 0), 4)
             name = attrs.get("COMPS_FileName") or attrs.get("COMPS_Name") or ""
-            key  = f"{end}:{fps}:{name}"
+            # Resolve 21 gives every timeline comp the same COMPS_FileName
+            # ("Templates:"), so two clips of equal length/fps looked identical
+            # and switching between them went unnoticed. The proxy's repr holds
+            # the comp's native address — unique per comp, stable, and free
+            # (no extra IPC round-trip).
+            import re as _re
+            m = _re.search(r"\((0x[0-9A-Fa-f]+)\)", str(comp))
+            addr = m.group(1) if m else ""
             # Return empty if all fields are defaults (unreadable comp)
-            return key if key != "-1.0:0.0:" else ""
+            if f"{end}:{fps}:{name}" == "-1.0:0.0:":
+                return ""
+            return f"{end}:{fps}:{name}:{addr}"
         except Exception:
             return ""
 
