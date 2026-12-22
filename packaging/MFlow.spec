@@ -84,6 +84,10 @@ hiddenimports = [
     'core.preset_manager',
     'core.curve_engine',
     'core.resolve_connection',
+    'core.resolve_watcher',
+    'core.fusion_client',
+    'core.fusion_host',
+    'core.fusion_ops',
     'ui.backend',
 ]
 

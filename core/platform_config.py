@@ -136,41 +136,67 @@ def resolve_module_paths(custom: str = "") -> list:
         paths.insert(0, custom)
     return paths
 
+def _resolve_pids_win() -> list:
+    """PIDs of running Resolve.exe processes (Windows). Uses only kernel32 via
+    ctypes: no psutil, no wmic, no subprocess, so it takes a few milliseconds
+    and works from pythonw without flashing a console."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        raise OSError("could not list processes")
+    pids = []
+    try:
+        pe = PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ok = k32.Process32FirstW(snap, ctypes.byref(pe))
+        while ok:
+            if pe.szExeFile.lower() == "resolve.exe":
+                pids.append(pe.th32ProcessID)
+            ok = k32.Process32NextW(snap, ctypes.byref(pe))
+    finally:
+        k32.CloseHandle(snap)
+    return pids
+
+
+def resolve_running():
+    """True/False, or None when it can't be determined."""
+    try:
+        if _PLAT == "Windows":
+            return bool(_resolve_pids_win())
+        import subprocess
+        pattern = ["-f", "DaVinci Resolve"] if _PLAT == "Darwin" else ["-if", "resolve"]
+        return subprocess.run(["pgrep", *pattern], capture_output=True, timeout=1.5).returncode == 0
+    except Exception:
+        return None
+
+
 def _running_resolve_exe_win() -> str:
-    """Full path of a running Resolve.exe (Windows), or "" if none / not readable.
-    Uses only kernel32 via ctypes: no psutil, no wmic, no subprocess, so it is
-    fast and works from pythonw without flashing a console."""
+    """Full path of a running Resolve.exe (Windows), or "" if none / not readable."""
     try:
         import ctypes
         from ctypes import wintypes
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
-        class PROCESSENTRY32W(ctypes.Structure):
-            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                        ("th32ProcessID", wintypes.DWORD),
-                        ("th32DefaultHeapID", ctypes.c_size_t),
-                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                        ("th32ParentProcessID", wintypes.DWORD),
-                        ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
-                        ("szExeFile", wintypes.WCHAR * 260)]
-
-        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
         k32.OpenProcess.restype = wintypes.HANDLE
-        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
-        if not snap or snap == wintypes.HANDLE(-1).value:
-            return ""
-        pids = []
-        try:
-            pe = PROCESSENTRY32W()
-            pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-            ok = k32.Process32FirstW(snap, ctypes.byref(pe))
-            while ok:
-                if pe.szExeFile.lower() == "resolve.exe":
-                    pids.append(pe.th32ProcessID)
-                ok = k32.Process32NextW(snap, ctypes.byref(pe))
-        finally:
-            k32.CloseHandle(snap)
-        for pid in pids:
+        k32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        for pid in _resolve_pids_win():
             h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
             if not h:
                 continue

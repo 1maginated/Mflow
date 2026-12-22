@@ -5,7 +5,7 @@ Never crashes - every error is caught, explained, and continues.
 """
 import subprocess, sys, os, shutil, platform, glob, json, time, traceback
 
-MFLOW_VERSION = "2.6.1"
+MFLOW_VERSION = "2.7.0-fork.1"
 HERE   = os.path.dirname(os.path.abspath(__file__))
 PLAT   = platform.system()
 ARCH   = platform.machine()

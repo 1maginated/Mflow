@@ -1,3 +1,7 @@
+> **This is a maintained fork of [MaaruAx/MFlow](https://codeberg.org/MaaruAx/MFlow)**, changed since December 2026.
+> It is not affiliated with the original author. Licence: AGPL-3.0, same as the original.
+> The downloads and badges below belong to the original project; see [FORK.md](FORK.md) for what is different here.
+
 <div align="center">
 
 <br>

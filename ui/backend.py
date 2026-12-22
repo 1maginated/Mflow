@@ -1,9 +1,13 @@
 """
 Backend — QObject exposed to JavaScript via QWebChannel.
-All Resolve API calls happen here. UI logic stays in app.html.
+UI logic stays in app.html.
+
+Threading: slots run on the UI thread and must never call Resolve directly.
+Anything that does is a *_job method, submitted to self._worker (see
+core/fusion_client.py). Jobs report back through signals.
 """
-import json, os, sys
-from PySide6.QtCore import QObject, Slot, Signal, QTimer, QRunnable, QThreadPool
+import inspect, json, os, sys, time
+from PySide6.QtCore import Qt, QObject, Slot, Signal, QTimer, QRunnable, QThreadPool
 from PySide6.QtWidgets import QFileDialog, QApplication
 
 from core.preset_manager  import (load_profiles, save_profiles, add_preset,
@@ -13,7 +17,10 @@ from core.preset_manager  import (load_profiles, save_profiles, add_preset,
 import logging
 log = logging.getLogger("mflow")
 from core.platform_config import settings_file, themes_dir, bundled_themes_dir, language_dir, win_subprocess_kwargs
-from core.resolve_connection import warmup_fusion_api
+from core.platform_config import resolve_running
+from core.resolve_connection import get_comp, warmup_fusion_api
+from core.fusion_client   import FusionClient, FusionWorker, HostGone, run_op
+from core.resolve_watcher import ResolveWatcher, comp_address
 from core.keyframe_remap  import remap_spline_keys
 from core.curve_engine    import (apply_bezier, apply_baked, apply_steps_kf,
                                    apply_overframe, bake_oscillator,
@@ -120,6 +127,24 @@ def _wj(path, data):
     except Exception: pass
 
 
+class _ApplySnapshot:
+    """The Backend's settings as they were when an Apply was requested.
+
+    An Apply runs on the worker while the user can keep editing the curve.
+    Methods are the Backend's own, bound to this copy, so they read the
+    copied values and their temporary overrides never leak back.
+    """
+    def __init__(self, backend):
+        self.__dict__.update(backend.__dict__)
+        self._owner = backend
+
+    def __getattr__(self, name):
+        static = inspect.getattr_static(Backend, name, None)
+        if inspect.isfunction(static):
+            return static.__get__(self)
+        return getattr(self._owner, name)
+
+
 class Backend(QObject):
     # ── Python → JavaScript signals ───────────────────────────────────────────
     presets_updated    = Signal(str)   # JSON list
@@ -136,7 +161,8 @@ class Backend(QObject):
     load_theme_result  = Signal(str)         # JSON theme object
     comp_list_updated  = Signal(str)         # JSON [{id, name, active}]
     spline_copied      = Signal(str)         # removed — kept stub for compat
-    _apply_comp_sig    = Signal(object)      # internal: thread-safe cross-thread comp delivery
+    debug_info_ready   = Signal(str)         # reply to request_debug_info()
+    _apply_comp_sig    = Signal(object)      # internal: a finished connection or comp switch
     _conn_changed_sig   = Signal(bool, str)  # internal: thread-safe connection_changed from workers
     _scan_done_sig      = Signal(object)     # internal: thread-safe pythons_scanned from ScanWorker
     curve_state_changed = Signal(str)        # full curve state JSON — dock windows sync from this
@@ -160,20 +186,19 @@ class Backend(QObject):
         # (fusion_app present, resolve absent) only ever happens in Free.
         self._is_free_mode = (fusion_app is not None and resolve is None)
         self._js_ready = False
-        # Cache _fu immediately if resolve is available at startup
-        if resolve:
-            try:
-                fu = resolve.Fusion()
-                if fu:
-                    self._fu = fu
-                    log.info("[Init] Fusion object cached from startup resolve")
-            except Exception as e:
-                log.debug("[Init] Could not get Fusion at startup: %s", e)
-        # Warm up the Python<->Fusion write-side scripting bridge now, at
-        # startup, rather than letting the user's first real curve Apply be
-        # the first write-side call of the session — see warmup_fusion_api().
-        if self._comp is not None:
-            warmup_fusion_api(self._comp)
+        # Objects handed to us by a script running inside Resolve can only be
+        # used from this thread. Everything else goes through the host process.
+        inline = comp is not None or fusion_app is not None
+        self._client = None if inline else FusionClient()
+        self._worker = FusionWorker(inline=inline)
+        if fusion_app is not None:
+            self._fu = fusion_app
+        self._conn_state = (False, "Connecting\u2026")   # replayed once JS is listening
+        self._apply_interrupted = False   # host died mid-Apply: comp may still be locked
+        self._waiting_shown = False
+        self._waiting_timer = QTimer(self, interval=1000)
+        self._waiting_timer.timeout.connect(self._show_waiting)
+        self._waiting_timer.start()
 
         self._watcher  = None
         self._reconnecting = False        # guards against overlapping reconnect attempts
@@ -228,7 +253,7 @@ class Backend(QObject):
         self._auto_apply = False
         self._auto_timer = QTimer(self)
         self._auto_timer.setSingleShot(True)
-        self._auto_timer.timeout.connect(lambda: self._do_apply(False))
+        self._auto_timer.timeout.connect(lambda: self._request_apply("single", key="auto-apply"))
         self._h1       = [0.42, 0.0]
         self._h2       = [0.58, 1.0]
         self._of_points = []          # list of dicts from JS
@@ -253,7 +278,6 @@ class Backend(QObject):
         # for the duration of that apply and restored immediately after.
         self._spline_clipboard = None  # {tool, input, keyframes}
         self._auto_comp = True        # auto-follow active Fusion comp
-        self._switching_comp = False   # guard against re-entrant comp switches
         self._fps      = float(self._settings.get("bake_fps", 24))
         self._bake_density = max(1, int(self._settings.get("bake_density", 1)))
         # Squash & stretch — off by default; a button in the UI opens a
@@ -280,10 +304,41 @@ class Backend(QObject):
         self._conn_changed_sig.connect(self._on_worker_conn_failed)
         self._scan_done_sig.connect(self._deliver_scan_result)
 
-        # Start watcher if we already have a comp
-        if comp:
+        if comp is not None:
+            warmup_fusion_api(comp)
             self._start_watcher()
-            QTimer.singleShot(200, self._announce_connection)
+            self._set_conn(True, self._connection_label())
+        elif not inline:
+            QTimer.singleShot(0, self.reconnect)
+
+    def _set_conn(self, ok, text):
+        self._conn_state = (ok, text)
+        self.connection_changed.emit(ok, text)
+
+    def _show_waiting(self):
+        """Say so when something the user asked for is waiting on Resolve."""
+        waiting = self._worker.user_wait() > 2.0
+        if waiting:
+            self.status_changed.emit("Waiting for Resolve to respond\u2026", "var(--gold)")
+        elif self._waiting_shown:
+            self.status_changed.emit("", "var(--muted)")
+        self._waiting_shown = waiting
+
+    def shutdown(self):
+        """Stop following Resolve. An Apply that is still running gets a moment
+        to finish; after that the host cleans up by itself once we exit."""
+        if self._watcher:
+            self._watcher.stop()
+        self._waiting_timer.stop()
+        self._auto_timer.stop()
+        self._stop_auto_reconnect()
+        idle = self._worker.stop(timeout=2.0)
+        if self._client is None:
+            return
+        if idle:
+            self._client.close()
+        elif resolve_running() is False:
+            self._client.kill()
 
     # ── Window control ────────────────────────────────────────────────────────
 
@@ -293,7 +348,7 @@ class Backend(QObject):
         old 600 ms blind timer — connection is announced exactly when JS can
         handle it."""
         self._js_ready = True
-        self._announce_connection()
+        self.connection_changed.emit(*self._conn_state)
         # Also push presets & profiles so the UI is fully populated immediately
         self.load_library(self._mode)
         self._emit_profiles()
@@ -312,10 +367,6 @@ class Backend(QObject):
         # the full explanation.
         if self._watcher is not None:
             self.scan_comp()
-        # If Resolve wasn't running when MFlow launched, keep retrying quietly
-        # instead of requiring a manual click on "Connect".
-        self._ensure_auto_reconnect()
-
     @Slot(float)
     def set_zoom_factor(self, factor: float):
         """Scale the entire WebEngine view using Qt's native zoom.
@@ -430,325 +481,153 @@ class Backend(QObject):
 
     # ── Resolve connection ────────────────────────────────────────────────────
 
-    def set_comp(self, comp):
-        self._comp = comp
-        # Warm up the write-side scripting bridge for this (re)connection too
-        # — see warmup_fusion_api(). Cheap, silent, non-fatal on failure.
-        warmup_fusion_api(comp)
-        # Try to populate _fu from _resolve if not already cached
-        if self._fu is None and self._resolve:
-            try:
-                fu = self._resolve.Fusion()
-                if fu:
-                    self._fu = fu
-                    log.info("[Connect] _fu populated from _resolve in set_comp")
-            except Exception as e:
-                log.debug("[Connect] Could not get Fusion from _resolve in set_comp: %s", e)
-        if self._watcher:
-            self._watcher.stop()
-            self._watcher = None
-        self._start_watcher()
-        self._announce_connection()
-
     @Slot(str)
-    def reconnect(self, custom_path="", _max_attempts=3):
-        if self._is_free_mode:
-            # First, the cheap and safe check: is the object Resolve handed
-            # us at launch still answering? If so, there is nothing to
-            # reconnect — report success immediately without touching the
-            # external scriptapp() path at all (which risks handing back a
-            # SEPARATE Fusion object than the one this session was built on
-            # if it succeeds, silently desyncing anything already holding
-            # the original reference).
+    def reconnect(self, custom_path="", _auto=False):
+        """Connect to Resolve. A manual click always gets a fresh host process;
+        the background retry reuses a working one."""
+        if self._client is None:
+            # Free launcher: the objects Resolve injected are either still
+            # valid, or an external connection is the only thing left to try.
             try:
-                still_alive = self._fusion_app is not None and self._fusion_app.CurrentComp is not None
+                alive = self._fusion_app is not None and self._fusion_app.CurrentComp is not None
             except Exception:
-                still_alive = False
-            if still_alive:
-                self.connection_changed.emit(True, "Connected (Free)")
+                alive = False
+            if alive:
+                self._set_conn(True, "Connected (Free)")
                 return
-            # The injected reference is gone. Unlike Studio, we don't know
-            # for certain the external scriptapp() path is meaningless here
-            # — Resolve's own embedded interpreter runs in-process with
-            # Resolve itself, so it may not be gated by the "External
-            # scripting" preference the way a truly external process is.
-            # Fall through to the normal attempt below as a best-effort; if
-            # it also fails, the message afterward tells the user the
-            # honest fallback (relaunch from Scripts > Comp).
-            log.info("[Connect] Free mode: injected fusion_app is stale, "
-                     "attempting external reconnect as a best-effort fallback")
-        if self._reconnecting:
-            # BUG FIX: this used to just `return` here — completely silent.
-            # JS's doReconnect() already optimistically shows "Connecting…"
-            # and disables the button BEFORE calling this Slot, so if an
-            # unrelated attempt (e.g. a stale auto-retry that started before
-            # Resolve was even open) happened to already be in flight, this
-            # click was dropped with zero feedback — the button could stay
-            # stuck on "Connecting…" until that unrelated attempt eventually
-            # resolved on its own, with no guarantee of when or whether it
-            # would. Queuing this request instead guarantees it always gets
-            # serviced: as soon as the in-flight attempt finishes, exactly
-            # one more attempt fires automatically using this call's args.
-            log.debug("[Connect] Reconnect already in progress — queuing this request instead of dropping it")
-            self._reconnect_queued_path = custom_path
+            log.info("[Connect] Injected Fusion object is stale — trying an external connection")
+            self._client = FusionClient()
+            self._worker = FusionWorker()
+        if not _auto and self._reconnecting:
             self._reconnect_queued = True
+            self._reconnect_queued_path = custom_path
+            return
+        if self._reconnecting:
             return
         self._reconnecting = True
-        # Emit immediately so the UI shows "Connecting…" right away
-        self.connection_changed.emit(False, "Connecting\u2026")
+        if not _auto:
+            if self._watcher:
+                self._watcher.stop()
+            self._set_conn(False, "Connecting\u2026")
+            # Don't queue behind a background call that isn't coming back. A
+            # running Apply is given longer: stopping it leaves it half done.
+            priority, seconds = self._worker.running_for()
+            if seconds > (30.0 if priority == FusionWorker.USER else 3.0):
+                self._client.kill()
+        path = custom_path.strip() or self._settings.get("dvr_path", "")
+        self._worker.submit(lambda: self._connect_job(path, fresh=not _auto),
+                            priority=FusionWorker.BACKGROUND)
+
+    def _connect_job(self, path, fresh):
         try:
-            s = json.loads(self.get_settings())
-            cp = custom_path.strip() or s.get("dvr_path", "")
+            resolve = None if fresh else self._live_resolve()
+            for attempt in range(1 if not fresh else 3):
+                if resolve is not None or resolve_running() is False:
+                    break
+                if attempt:
+                    time.sleep(2)
+                self._client.close()
+                log.info("[Connect] Attempt %d, module path: %s", attempt + 1, path or "(auto)")
+                resolve = self._client.connect(path)
+            if resolve is None:
+                self._client.close()
+                self._conn_changed_sig.emit(False, self._not_connected_text())
+                return
+            fu = resolve.Fusion()
+            comp = get_comp(resolve)
+            if comp is not None:
+                if self._apply_interrupted:
+                    self._apply_interrupted = False
+                    comp.Unlock()
+                    comp.EndUndo(True)
+                warmup_fusion_api(comp)
+            self._apply_comp_sig.emit({
+                "resolve": resolve, "fu": fu, "comp": comp,
+                "label": self._connection_label(resolve)})
+        except Exception as e:
+            log.error("[Connect] Failed: %s", e, exc_info=True)
+            self._conn_changed_sig.emit(False, f"Connect error: {e}")
+
+    def _live_resolve(self):
+        """The current Resolve object if it still answers, else None."""
+        try:
+            if self._resolve is not None and self._client.alive and self._resolve.GetVersionString():
+                return self._resolve
         except Exception:
-            cp = custom_path.strip()
+            pass
+        return None
 
-        # Run get_resolve() on a thread-pool worker so the Qt main thread (and
-        # the UI) stays responsive during the IPC call (which can take 2-5 s).
-        # Background auto-reconnect passes _max_attempts=1 to avoid holding the
-        # thread for ~16 s and reduce COM-level pressure on the Windows message pump.
-        _self = self
-        max_att = _max_attempts
+    def _not_connected_text(self):
+        if self._is_free_mode:
+            return ("Couldn't get a fresh connection. Close this window and "
+                    "run Scripts > Comp > MFlow_Free again from Resolve.")
+        return ("Not connected \u2014 open Resolve and set "
+                "Preferences > General > External scripting: Local")
 
-        class _ConnectWorker(QRunnable):
-            def run(self):
-                import time
-                try:
-                    from core.resolve_connection import (probe_resolve_connection,
-                                                          get_resolve_with_timeout,
-                                                          get_comp_with_timeout as _gc)
-                    log.info("[Connect] Starting connection attempt…")
-                    log.info("[Connect] Module search path: %s", cp or "(auto)")
-
-                    resolve = None
-                    for attempt in range(max_att):
-                        if attempt > 0:
-                            log.info("[Connect] Retry %d/%d — waiting 2s…", attempt + 1, max_att)
-                            time.sleep(2)
-                        # Probe in a real separate process first — see
-                        # probe_resolve_connection's docstring for why the
-                        # thread-based timeout alone isn't sufficient (a
-                        # hang here runs on a QThreadPool worker thread, not
-                        # the main thread, but if the native call holds the
-                        # GIL while stuck, that freezes every thread in the
-                        # process including the main Qt event loop — this
-                        # was NOT just a "leak one thread pool slot" risk).
-                        if not probe_resolve_connection(cp, timeout=9.0):
-                            log.warning("[Connect] Attempt %d — probe found Resolve "
-                                        "unresponsive, skipping real attempt", attempt + 1)
-                            continue
-                        resolve = get_resolve_with_timeout(cp, timeout=8.0)
-                        if resolve:
-                            break
-                        log.warning("[Connect] Attempt %d failed — resolve=None", attempt + 1)
-
-                    if resolve:
-                        log.info("[Connect] Resolve object obtained successfully")
-                        _self._resolve = resolve
-                        try:
-                            _self._fu = resolve.Fusion()
-                            log.info("[Connect] Fusion object cached: %s",
-                                     "OK" if _self._fu else "None — Fusion page may not be active")
-                        except Exception as e:
-                            log.warning("[Connect] Could not cache Fusion object: %s", e)
-                            _self._fu = None
-                        log.info("[Connect] Getting active Fusion comp…")
-                        comp = _gc(resolve)
-                        if comp:
-                            log.info("[Connect] Comp found, name='%s'",
-                                     _self._get_comp_name(comp))
-                        else:
-                            log.warning("[Connect] No active Fusion comp — "
-                                        "open a comp on the Fusion page in DaVinci Resolve")
-                        # Emit via _apply_comp_sig: Qt auto-queues this onto the
-                        # main-thread event loop (QTimer.singleShot from a
-                        # QRunnable thread has no event loop and silently drops).
-                        _self._apply_comp_sig.emit(comp)
-                    else:
-                        if _self._is_free_mode:
-                            log.warning("[Connect] All attempts failed (Free mode fallback).")
-                            _self._conn_changed_sig.emit(
-                                False,
-                                "Couldn't get a fresh connection. Close this window and "
-                                "run Scripts > Comp > MFlow_Free again from Resolve.")
-                        else:
-                            log.warning("[Connect] All attempts failed. "
-                                        "Ensure DaVinci Resolve is open and:\n"
-                                        "  Preferences > System > General > "
-                                        "External scripting using = Local")
-                            _self._conn_changed_sig.emit(
-                                False,
-                                "Not connected \u2014 open Resolve and set "
-                                "Preferences > General > External scripting: Local")
-                except Exception as exc:
-                    log.error("[Connect] Exception: %s", exc, exc_info=True)
-                    _self._conn_changed_sig.emit(False, f"Connect error: {exc}")
-                # NOTE: _reconnecting is deliberately NOT cleared here anymore.
-                # BUG FIX: it used to be cleared in a `finally` right here, but
-                # _apply_comp_sig.emit()/_conn_changed_sig.emit() only QUEUE
-                # the result onto the main thread — they return immediately,
-                # they don't wait for it to be processed. Clearing the guard
-                # here meant there was a real window (confirmed via [PERF]
-                # logs: a background attempt taking close to the auto-retry
-                # timer's own 15s interval) where _reconnecting had already
-                # gone back to False, but the main thread hadn't applied the
-                # result yet — so the 15s timer's next tick saw "not
-                # reconnecting, no comp yet" and fired a SECOND, fully
-                # redundant connect attempt (duplicate Fusion connection,
-                # duplicate watcher, duplicate comp scan — all visible
-                # doubled up in the log). The guard is now cleared on the
-                # main thread instead, in _apply_new_comp() and
-                # _on_worker_conn_failed() below, after the result has
-                # actually been applied — closing that window completely.
-
-        QThreadPool.globalInstance().start(_ConnectWorker())
+    def _connection_label(self, resolve=None):
+        if resolve is None:
+            return "Connected (Free)" if self._is_free_mode else "Connected"
+        try:
+            return f"Connected \u00b7 {resolve.GetProductName()} v{resolve.GetVersionString()}"
+        except Exception:
+            return "Connected \u00b7 DaVinci Resolve"
 
     def _deliver_scan_result(self, result):
         """Called on the Qt main thread by _scan_done_sig — safe to emit pythons_scanned."""
         self.pythons_scanned.emit(result)
 
-    def _service_queued_reconnect(self):
-        """If a manual reconnect click arrived while a previous attempt was
-        still in flight, it was queued instead of dropped — this fires it
-        now that the guard is free. Deliberately re-enters via a queued
-        QTimer.singleShot(0, ...) rather than calling self.reconnect()
-        directly, so this always runs as a fresh top-level call on the next
-        event-loop iteration instead of nesting inside whichever signal
-        handler just finished."""
+    def _apply_new_comp(self, conn):
+        """UI-thread end of _connect_job and _follow_job."""
+        self._resolve = conn.get("resolve", self._resolve)
+        self._fu = conn.get("fu", self._fu)
+        comp = conn["comp"]
+        if comp is not None:
+            self._stop_auto_reconnect()
+            self._comp = comp
+            self._last_comp_scan = {}
+            self._sel_tools = {}
+            if self._watcher:
+                self._watcher.stop()
+                self._watcher.deleteLater()
+            self._start_watcher()
+            self._set_conn(True, conn.get("label") or self._conn_state[1])
+            self.list_comps(self._auto_comp)
+        else:
+            self._set_conn(False, "Resolve found but no active Fusion comp \u2014 "
+                                  "open a composition or switch to the Fusion page")
+            self._ensure_auto_reconnect()
+        if "resolve" in conn:
+            self._reconnect_finished()
+
+    def _on_worker_conn_failed(self, ok: bool, msg: str):
+        self._resolve = None
+        self._fu = None
+        self._set_conn(ok, msg)
+        self._ensure_auto_reconnect()
+        self._reconnect_finished()
+
+    def _reconnect_finished(self):
+        self._reconnecting = False
         if self._reconnect_queued:
             self._reconnect_queued = False
             path = self._reconnect_queued_path
-            log.debug("[Connect] Servicing queued reconnect request")
             QTimer.singleShot(0, lambda: self.reconnect(path))
 
-    def _apply_new_comp(self, comp):
-        """Called on the Qt main thread after a background reconnect succeeds
-        (resolve was obtained; comp may or may not be present)."""
-        try:
-            if comp:
-                # Stop the retry timer FIRST — before set_comp → _announce_connection
-                # has a chance to call _ensure_auto_reconnect again.
-                self._stop_auto_reconnect()
-                log.info("[Connect] Applying comp to watcher")
-                self.set_comp(comp)
-            else:
-                log.warning("[Connect] No comp available — Fusion page may not be active")
-                self.connection_changed.emit(
-                    False,
-                    "Resolve found but no active Fusion comp \u2014 "
-                    "open a composition or switch to the Fusion page")
-        finally:
-            # See the long comment in reconnect()'s worker for why this is
-            # cleared HERE (main thread, after the result is fully applied)
-            # rather than in the worker's own finally block.
-            self._reconnecting = False
-            self._service_queued_reconnect()
-
-    def _on_worker_conn_failed(self, ok: bool, msg: str):
-        """Main-thread landing point for _conn_changed_sig — the failure/
-        exception path out of reconnect()'s background worker. See the long
-        comment in that worker for why _reconnecting is cleared here instead
-        of in the worker thread itself."""
-        self._reconnecting = False
-        self.connection_changed.emit(ok, msg)
-        self._service_queued_reconnect()
-
-    # ── Background auto-reconnect ────────────────────────────────────────────
-    # Covers two cases the one-shot startup connect (main.py) can't handle:
-    #  1. DaVinci Resolve wasn't running yet when MFlow launched.
-    #  2. Resolve was running, then got closed mid-session (watcher reports
-    #     disconnected). In both cases the UI previously required a manual
-    #     click on "Connect" — this retries quietly in the background instead.
+    # Retries quietly while Resolve is closed, was closed mid-session, or has
+    # no Fusion comp open. A retry is cheap: it starts nothing unless Resolve
+    # is running, and reuses the host if there is one.
 
     def _ensure_auto_reconnect(self):
-        """Start the background retry loop if we're not fully connected yet
-        (resolve + comp both present) and it isn't already running."""
-        if self._resolve is not None and self._comp is not None:
-            return
-        if self._auto_reconnect_timer is not None:
-            return
-        try:
-            self._auto_reconnect_timer = QTimer(self)
-            self._auto_reconnect_timer.setInterval(15000)
-            self._auto_reconnect_timer.timeout.connect(self._auto_reconnect_tick)
+        if self._auto_reconnect_timer is None:
+            self._auto_reconnect_timer = QTimer(self, interval=5000)
+            self._auto_reconnect_timer.timeout.connect(lambda: self.reconnect(_auto=True))
             self._auto_reconnect_timer.start()
-            log.info("[AutoReconnect] Background retry started (every 15s until connected)")
-        except Exception as e:
-            # Never let a timer setup failure take down the app — worst case
-            # the user falls back to the manual Connect button, same as before.
-            log.warning("[AutoReconnect] Could not start background retry: %s", e)
-            self._auto_reconnect_timer = None
-
-    def _auto_reconnect_tick(self):
-        try:
-            if self._resolve is not None and self._comp is not None:
-                self._stop_auto_reconnect()
-                return
-            # Also skip if a reconnect attempt is already in flight — the
-            # worker thread clears _reconnecting in its finally block before
-            # _apply_new_comp runs on the main thread, creating a window where
-            # comp is still None but an attempt is already connecting.
-            if self._reconnecting:
-                log.debug("[AutoReconnect] Tick skipped — reconnect already in flight")
-                return
-            log.debug("[AutoReconnect] Retry tick — attempting reconnect")
-            self.reconnect(_max_attempts=1)
-        except Exception as e:
-            log.debug("[AutoReconnect] Tick error (will retry next interval): %s", e)
+            log.info("[AutoReconnect] Retrying in the background until connected")
 
     def _stop_auto_reconnect(self):
         if self._auto_reconnect_timer is not None:
-            try:
-                self._auto_reconnect_timer.stop()
-            except Exception:
-                pass
+            self._auto_reconnect_timer.stop()
             self._auto_reconnect_timer = None
-            log.info("[AutoReconnect] Connected — background retry stopped")
-
-    def _announce_connection(self):
-        if self._comp:
-            try:
-                comp_name = self._get_comp_name(self._comp)
-                log.info("[Announce] Comp name resolved: '%s'", comp_name)
-                edition = "Resolve"
-                ver_str = ""
-                try:
-                    fu = (self._comp.GetFusion() if callable(getattr(self._comp, "GetFusion", None))
-                          else getattr(self._comp, "Fusion", None))
-                    if fu:
-                        # Version number
-                        v = getattr(fu, "Version", None)
-                        if callable(v): v = v()
-                        if isinstance(v, dict):
-                            maj = v.get("VersionMajor") or v.get("Major", "")
-                            ver_str = f"v{maj}" if maj else ""
-                        elif v:
-                            ver_str = f"v{str(v)[:4]}"
-                        # Studio detection: IsRegistered exists and returns True only in Studio
-                        is_reg = getattr(fu, "IsRegistered", None)
-                        if callable(is_reg) and is_reg():
-                            edition = "Studio"
-                        # Fallback: try accessing Resolve object — only works in Studio
-                        elif hasattr(fu, "GetResolve"):
-                            try:
-                                r = fu.GetResolve()
-                                if r: edition = "Studio"
-                            except Exception:
-                                pass
-                except Exception:
-                    pass
-                label = f"Connected · DaVinci {edition}"
-                if ver_str: label += f" {ver_str}"
-                self.connection_changed.emit(True, label)
-            except Exception:
-                self.connection_changed.emit(True, "Connected")
-        else:
-            self.connection_changed.emit(False, "Not connected")
-            # Redundant safety net: _ensure_auto_reconnect() is a harmless no-op
-            # if already connected or already retrying, so calling it here too
-            # (in addition to js_ready/_on_disconnected) costs nothing and
-            # covers any path that reports "not connected" without having
-            # gone through those two hooks.
-            self._ensure_auto_reconnect()
 
     @Slot(int, int)
     def resize_window(self, w: int, h: int):
@@ -914,15 +793,18 @@ class Backend(QObject):
         if not enabled:
             self._auto_timer.stop()
 
-    @Slot(result=str)
-    def get_debug_info(self) -> str:
+    @Slot()
+    def request_debug_info(self):
+        self._worker.submit(lambda: self.debug_info_ready.emit(self._debug_info_job()), key="debug")
+
+    def _debug_info_job(self) -> str:
         import platform as _pl, sys as _sys
         lines = []
         lines.append(f"=== MFlow Debug ===")
         lines.append(f"Python:    {_sys.version}")
         lines.append(f"Platform:  {_pl.platform()}")
         lines.append(f"Mode:      {self._mode}  zeta={self._phys_zeta:.3f}  omega={self._phys_omega_n:.2f}")
-        lines.append(f"Connected: {self._comp is not None}  watcher={bool(self._watcher and self._watcher._timer.isActive())}")
+        lines.append(f"Connected: {self._comp is not None}  watcher={bool(self._watcher and self._watcher.is_running())}")
 
         if self._comp:
             try:
@@ -992,9 +874,12 @@ class Backend(QObject):
         if self._comp is None:
             log.warning("[Watcher] Cannot start — comp is None")
             return
-        from core.resolve_connection import ResolveWatcher
         log.info("[Watcher] Starting watcher on comp")
-        self._watcher = ResolveWatcher(self._comp, fu=self._fu, parent=self)
+        self._watcher = ResolveWatcher(self._comp, self._fu, self._worker, self._client, parent=self)
+        app = QApplication.instance()
+        if app is not None and self._js_ready:
+            self._watcher.set_focused(
+                app.applicationState() == Qt.ApplicationState.ApplicationActive)
         self._watcher.tool_changed.connect(self._on_tool_changed)
         self._watcher.disconnected.connect(self._on_disconnected)
         self._watcher.comp_scan_updated.connect(self._on_comp_scan)
@@ -1015,22 +900,23 @@ class Backend(QObject):
             QTimer.singleShot(0, self.scan_comp)
         # else: js_ready() below scans once JS actually confirms it's listening.
 
-    def _on_watcher_comp_changed(self):
-        """Watcher's _comp_check (fingerprint) confirmed the user switched comps."""
-        if not self._auto_comp or self._switching_comp:
-            return
-        fu = self._get_fusion()
-        if not fu:
-            return
-        try:
-            current = fu.GetCurrentComp()
-            if not current:
-                return
-            log.info("[AutoComp] Watcher detected comp switch — following")
-            self._do_switch_comp(fu, current)
-        except Exception as e:
-            log.debug("[AutoComp] comp-change handling failed: %s", e)
+    # These must be declared @Slot. Connecting a signal to an undeclared method
+    # makes PySide rebuild this object's metaobject, and QWebChannel then
+    # silently stops delivering every signal to the page.
 
+    @Slot(object)
+    def _on_watcher_comp_changed(self, comp):
+        if self._auto_comp:
+            log.info("[AutoComp] Comp switched in Resolve — following")
+            self._worker.submit(lambda: self._follow_job(comp), key="follow")
+
+    def _follow_job(self, comp, name=None):
+        warmup_fusion_api(comp)
+        name = name or self._get_comp_name(comp)
+        self._apply_comp_sig.emit({"comp": comp})
+        self.status_changed.emit(f"Switched to: {name}", "#9ccfd8")
+
+    @Slot(str, object)
     def _on_tool_changed(self, name, inputs):
         if name:
             log.debug("[Watcher] Active tool: '%s' (%d animated inputs)", name, len(inputs))
@@ -1045,19 +931,18 @@ class Backend(QObject):
         }
         self.tool_updated.emit(json.dumps(payload))
 
+    @Slot()
     def _on_disconnected(self):
-        log.warning("[Watcher] Connection lost after repeated poll failures")
-        self._fu = None
-        # Clear the resolve reference — it points at a dead process, and the
-        # reconnect guard `_ensure_auto_reconnect` checks `self._resolve is None`
-        # to decide whether to start retrying.
-        # We deliberately DO NOT clear self._comp here: keeping the stale
-        # reference costs nothing (all call sites wrap it in try/except) and
-        # avoids breaking Ctrl+Z during the brief reconnect window.
+        if self._reconnecting:
+            return   # the old connection was closed on purpose
         self._resolve = None
-        self.connection_changed.emit(False, "Disconnected — reconnecting\u2026")
+        self._fu = None
+        if self._client is not None:
+            self._client.kill()
+        self._set_conn(False, "Disconnected \u2014 reconnecting\u2026")
         self._ensure_auto_reconnect()
 
+    @Slot(object)
     def _on_comp_scan(self, scan_result: dict):
         """Forward the current cumulative scan result to JS as JSON. Fires
         once per chunk while a scan is running, not just on completion —
@@ -1098,16 +983,7 @@ class Backend(QObject):
         self.status_changed.emit("Scanning composition…", "var(--muted)")
         self._watcher.scan_all_tools()
 
-    @Slot()
-    def cancel_scan(self):
-        """Stop an in-progress chunked scan. No-op if none is running."""
-        if self._watcher is None:
-            return
-        try:
-            self._watcher.cancel_scan()
-        except Exception:
-            log.debug("[Scan] cancel_scan failed", exc_info=True)
-
+    @Slot(int, int, bool)
     def _on_scan_progress(self, done, total, finished):
         try:
             self.scan_progress.emit(int(done), int(total), bool(finished))
@@ -1210,33 +1086,18 @@ class Backend(QObject):
         except Exception:
             pass
 
-        # 2. Scan timeline — find clip that owns this comp
-        if self._resolve:
-            try:
-                proj = self._resolve.GetProjectManager().GetCurrentProject()
-                if proj:
-                    tl = proj.GetCurrentTimeline()
-                    if tl:
-                        track_count = tl.GetTrackCount("video")
-                        for t in range(1, track_count + 1):
-                            items = tl.GetItemListInTrack("video", t) or []
-                            for item in items:
-                                try:
-                                    if item.GetFusionCompCount() == 0:
-                                        continue
-                                    clip_comp = item.GetFusionCompByIndex(1)
-                                    if clip_comp is None:
-                                        continue
-                                    # Compare by checking if they have the same keyframes/tools
-                                    # (object identity doesn't work across IPC)
-                                    if self._comps_match(comp, clip_comp):
-                                        name = item.GetName()
-                                        if name:
-                                            return name
-                                except Exception:
-                                    continue
-            except Exception as e:
-                log.debug("[get_comp_name] Timeline scan failed: %s", e)
+        # 2. The timeline clip that owns this comp
+        try:
+            address = comp_address(comp)
+            for _, _, item, clip_comp in self._timeline_comps():
+                if address and comp_address(clip_comp) == address:
+                    name = item.GetName()
+                    if name:
+                        return name
+        except HostGone:
+            raise
+        except Exception as e:
+            log.debug("[get_comp_name] Timeline scan failed: %s", e)
 
         # 3. Timeline name as last resort
         if self._resolve:
@@ -1252,192 +1113,100 @@ class Backend(QObject):
 
         return "Composition"
 
-    def _comps_match(self, comp_a, comp_b) -> bool:
-        """
-        Compare two comp objects by their tool names — since object identity
-        doesn't work across IPC boundaries in DaVinci.
-        """
-        try:
-            def _tool_names(c):
-                tools = c.GetToolList(False)
-                if not tools:
-                    return frozenset()
-                return frozenset(t.Name for _, t in tools.items())
-            return _tool_names(comp_a) == _tool_names(comp_b)
-        except Exception:
-            return False
+    def _timeline_comps(self):
+        """Yields (track, index, item, comp) for each video clip with a Fusion comp."""
+        proj = self._resolve.GetProjectManager().GetCurrentProject() if self._resolve else None
+        tl = proj.GetCurrentTimeline() if proj else None
+        if not tl:
+            return
+        for track in range(1, int(tl.GetTrackCount("video")) + 1):
+            for index, item in enumerate(tl.GetItemListInTrack("video", track) or []):
+                if item.GetFusionCompCount():
+                    comp = item.GetFusionCompByIndex(1)
+                    if comp:
+                        yield track, index, item, comp
 
     # ── Comp listing ──────────────────────────────────────────────────────────
 
     @Slot(bool)
     def list_comps(self, auto_mode: bool = True):
-        """
-        Emit comp_list_updated.
-        auto_mode=True:  report current comp name only — NO switching (avoids feedback loop).
-        auto_mode=False: list all Fusion comps in memory for manual selection.
-        """
-        fu = self._get_fusion()
-        if fu is None:
-            log.warning("[list_comps] No Fusion object available — cannot list compositions")
-            self.comp_list_updated.emit(json.dumps([]))
-            return
+        """Emits comp_list_updated.
+        auto_mode=True:  just the comp that is open in Resolve.
+        auto_mode=False: every comp the user can switch to."""
+        self._worker.submit(lambda: self._list_comps_job(auto_mode), key=f"list-{auto_mode}")
+
+    def _list_comps_job(self, auto_mode):
+        comps = []
         try:
-            if auto_mode:
-                current = fu.GetCurrentComp()
-                if current:
-                    name = self._get_comp_name(current) or "Active Composition"
-                    log.debug("[list_comps] Auto: active = '%s'", name)
-                    self.comp_list_updated.emit(json.dumps([
-                        {"id": "current", "name": name, "active": True}
-                    ]))
-                else:
-                    self.comp_list_updated.emit(json.dumps([]))
-                return
-            # Manual mode — scan timeline clips for real clip names
-            log.info("[list_comps] Manual mode — scanning timeline + GetCompList")
-            comps = []
-            seen_fps = set()  # deduplicate by tool-name fingerprint
-
-            # fingerprint of currently active comp for marking active
-            active_fp = None
-            if self._comp:
-                try:
-                    t2 = self._comp.GetToolList(False)
-                    if t2: active_fp = frozenset(x.Name for _, x in t2.items())
-                except Exception: pass
-
-            # 1. Timeline clips — preferred (have real clip names)
-            if self._resolve:
-                try:
-                    proj = self._resolve.GetProjectManager().GetCurrentProject()
-                    tl   = proj.GetCurrentTimeline() if proj else None
-                    if tl:
-                        track_count = tl.GetTrackCount("video")
-                        for tr in range(1, track_count + 1):
-                            for ii, item in enumerate(tl.GetItemListInTrack("video", tr) or []):
-                                try:
-                                    if item.GetFusionCompCount() == 0: continue
-                                    cc = item.GetFusionCompByIndex(1)
-                                    if cc is None: continue
-                                    tt = cc.GetToolList(False)
-                                    tids = {x.ID for _, x in (tt or {}).items()}
-                                    if tids == {"AudioDisplay","MediaIn","MediaOut"}: continue
-                                    fp = frozenset(x.Name for _, x in (tt or {}).items())
-                                    if fp in seen_fps: continue
-                                    seen_fps.add(fp)
-                                    name = item.GetName() or f"Clip {ii+1}"
-                                    comps.append({"id": f"clip:{tr}:{ii}",
-                                                  "name": name,
-                                                  "active": fp == active_fp})
-                                    log.debug("[list_comps] clip '%s' active=%s", name, fp==active_fp)
-                                except Exception as e:
-                                    log.debug("[list_comps] clip err: %s", e)
-                except Exception as e:
-                    log.debug("[list_comps] timeline scan err: %s", e)
-
-            # 2. GetCompList for Fusion Effects / standalone comps not on clips
-            raw = fu.GetCompList()
-            log.info("[list_comps] GetCompList: %d entries", len(raw) if raw else 0)
-            if raw:
-                for k, c in raw.items():
-                    try:
-                        tt = c.GetToolList(False)
-                        tids = {x.ID for _, x in (tt or {}).items()}
-                        if tids == {"AudioDisplay","MediaIn","MediaOut"}: continue
-                        fp = frozenset(x.Name for _, x in (tt or {}).items())
-                        if fp in seen_fps: continue
-                        seen_fps.add(fp)
-                        comps.append({"id": str(k),
-                                      "name": f"Fusion Effect {k}",
-                                      "active": fp == active_fp})
-                    except Exception as e:
-                        log.debug("[list_comps] effect err %s: %s", k, e)
-
-            if not comps:
-                self.comp_list_updated.emit(json.dumps([])); return
-
-            comps.sort(key=lambda c: (0 if c["active"] else 1, c["name"].lower()))
-            self.comp_list_updated.emit(json.dumps(comps))
-
+            fu = self._get_fusion()
+            if fu is not None:
+                comps = self._current_comp_entry(fu) if auto_mode else self._all_comp_entries(fu)
+        except HostGone:
+            pass
         except Exception as e:
             log.error("[list_comps] Error: %s", e, exc_info=True)
-            self.comp_list_updated.emit(json.dumps([]))
+        self.comp_list_updated.emit(json.dumps(comps))
+
+    def _current_comp_entry(self, fu):
+        current = fu.GetCurrentComp()
+        if not current:
+            return []
+        name = self._get_comp_name(current) or "Active Composition"
+        return [{"id": "current", "name": name, "active": True}]
+
+    def _all_comp_entries(self, fu):
+        active = comp_address(self._comp) if self._comp is not None else ""
+        comps, seen = [], set()
+
+        def add(comp_id, comp, name):
+            address = comp_address(comp)
+            # Resolve keeps an audio-only comp around for every audio clip.
+            if address in seen or {i for _, i in run_op("tool_index", comp)} == \
+                    {"AudioDisplay", "MediaIn", "MediaOut"}:
+                return
+            seen.add(address)
+            comps.append({"id": comp_id, "name": name, "active": address == active})
+
+        for track, index, item, comp in self._timeline_comps():
+            add(f"clip:{track}:{index}", comp, item.GetName() or f"Clip {index + 1}")
+        for key, comp in (fu.GetCompList() or {}).items():
+            add(str(key), comp, f"Fusion Effect {key}")
+        comps.sort(key=lambda c: (not c["active"], c["name"].lower()))
+        return comps
 
     @Slot(str)
     def set_active_comp(self, comp_id: str):
         """Switch MFlow to a different composition."""
-        fu = self._get_fusion()
-        if fu is None:
-            self.status_changed.emit("Cannot switch comp — not connected", "#eb6f92")
-            return
+        self._worker.submit(lambda: self._set_active_comp_job(comp_id))
+
+    def _set_active_comp_job(self, comp_id):
         try:
-            if comp_id == 'current':
-                new_comp = fu.GetCurrentComp()
-                if not new_comp:
-                    self.status_changed.emit("No active comp on Fusion page", "#eb6f92")
-                    return
-                self._do_switch_comp(fu, new_comp)
-
-            elif comp_id.startswith('clip:'):
-                _, tr_s, ii_s = comp_id.split(':', 2)
-                tr, ii = int(tr_s), int(ii_s)
-                proj = self._resolve.GetProjectManager().GetCurrentProject()
-                tl   = proj.GetCurrentTimeline() if proj else None
-                if tl:
-                    items = tl.GetItemListInTrack("video", tr) or []
-                    if ii < len(items):
-                        clip_comp = items[ii].GetFusionCompByIndex(1)
-                        if clip_comp:
-                            try:
-                                clip_comp.SetActive()
-                                log.info("[set_active_comp] SetActive called on clip comp")
-                            except Exception:
-                                pass
-                # Defer GetCurrentComp by 100 ms — lets Resolve process SetActive
-                # without blocking the Qt main thread with time.sleep()
-                QTimer.singleShot(100, lambda: self._finalize_clip_comp(fu))
-
+            fu = self._get_fusion()
+            if fu is None:
+                self.status_changed.emit("Cannot switch comp \u2014 not connected", "#eb6f92")
+                return
+            if comp_id == "current":
+                comp = fu.GetCurrentComp()
+            elif comp_id.startswith("clip:"):
+                comp = next((c for t, i, _, c in self._timeline_comps()
+                             if comp_id == f"clip:{t}:{i}"), None)
+                if comp is not None:
+                    comp.SetActive()
+                    time.sleep(0.1)   # let Resolve act on it
+                    comp = fu.GetCurrentComp()
             else:
-                raw = fu.GetCompList()
-                if not raw or comp_id not in raw:
-                    self.status_changed.emit("Comp not found", "#eb6f92")
-                    return
-                self._do_switch_comp(fu, raw[comp_id])
-
+                # GetCompList() keys are numbers; ids from JS are strings.
+                comp = next((c for k, c in (fu.GetCompList() or {}).items()
+                             if str(k) == comp_id), None)
+            if not comp:
+                self.status_changed.emit("Comp not found", "#eb6f92")
+                return
+            name = next((e["name"] for e in self._all_comp_entries(fu)
+                         if e["id"] == comp_id), None)
+            self._follow_job(comp, name)
         except Exception as e:
-            self._switching_comp = False
             self.status_changed.emit(f"Switch comp failed: {e}", "#eb6f92")
             log.error("[set_active_comp] Error: %s", e, exc_info=True)
-
-    def _finalize_clip_comp(self, fu):
-        """Continuation of set_active_comp for clip: comps — runs after 100 ms delay."""
-        try:
-            new_comp = fu.GetCurrentComp()
-            if not new_comp:
-                self.status_changed.emit("Could not activate clip comp", "#eb6f92")
-                return
-            self._do_switch_comp(fu, new_comp)
-        except Exception as e:
-            self.status_changed.emit(f"Switch comp failed: {e}", "#eb6f92")
-            log.error("[set_active_comp] _finalize_clip_comp error: %s", e, exc_info=True)
-
-    def _do_switch_comp(self, fu, new_comp):
-        """Shared finalization for all comp-switch paths."""
-        self._switching_comp = True
-        try:
-            if self._watcher:
-                self._watcher.stop()
-                self._watcher = None
-            self._last_comp_scan = {}
-            self._apply_new_comp(new_comp)  # creates new watcher synchronously
-            name = self._get_comp_name(new_comp)
-            log.info("[set_active_comp] Switched to '%s'", name)
-            self.status_changed.emit(f"Switched to: {name}", "#9ccfd8")
-            log.info("[AutoComp] Comp switch complete — watcher will auto-scan")
-            # Update the comp selector label in the toolbar
-            QTimer.singleShot(0, lambda: self.list_comps(True))
-        finally:
-            self._switching_comp = False
 
     # ── i18n ─────────────────────────────────────────────────────────────────
 
@@ -1656,7 +1425,7 @@ class Backend(QObject):
         return int(round(float(t)))
 
     @staticmethod
-    def _okf_extract_handle(entry, side, t0, dt, v0, dv):
+    def _okf_extract_handle(entry, side, dt, dv):
         """Read a normalized [dx,dy] handle (same convention as self._h1/
         self._h2) back out of a raw Fusion RH/LH sub-dict. Returns None if
         the entry doesn't carry that side, or the range is degenerate —
@@ -1664,12 +1433,15 @@ class Backend(QObject):
         raw = entry.get(side) if isinstance(entry, dict) else None
         if not isinstance(raw, dict):
             return None
-        t_abs = raw.get(1, raw.get("1"))
-        v_abs = raw.get(2, raw.get("2"))
-        if t_abs is None or v_abs is None or abs(dt) < 1e-9 or abs(dv) < 1e-9:
+        t_off = raw.get(1, raw.get("1"))
+        v_off = raw.get(2, raw.get("2"))
+        if t_off is None or v_off is None or abs(dt) < 1e-9 or abs(dv) < 1e-9:
             return None
         try:
-            return [(float(t_abs) - t0) / dt, (float(v_abs) - v0) / dv]
+            # GetKeyFrames() reports handles as offsets from their own keyframe:
+            # RH from the segment's start, LH from its end.
+            base = 0.0 if side == "RH" else 1.0
+            return [base + float(t_off) / dt, base + float(v_off) / dv]
         except (TypeError, ValueError):
             return None
 
@@ -1843,9 +1615,9 @@ class Backend(QObject):
                         e0, e1 = _lookup_kf_entry(kf, k0), _lookup_kf_entry(kf, k1)
                         v0, v1 = _kf_scalar(e0), _kf_scalar(e1)
                         if e0 is not None and e1 is not None and v0 is not None and v1 is not None:
-                            t0f, t1f, dtf, dvf = float(k0), float(k1), float(k1) - float(k0), v1 - v0
-                            resync_h1 = self._okf_extract_handle(e0, "RH", t0f, dtf, v0, dvf)
-                            resync_h2 = self._okf_extract_handle(e1, "LH", t0f, dtf, v0, dvf)
+                            dtf, dvf = float(k1) - float(k0), v1 - v0
+                            resync_h1 = self._okf_extract_handle(e0, "RH", dtf, dvf)
+                            resync_h2 = self._okf_extract_handle(e1, "LH", dtf, dvf)
                             log.info(f"[MFlow] _playhead_segments: resynced handles "
                                       f"h1={resync_h1} h2={resync_h2}")
             return [(lo + 1, hi + 1)], resync_h1, resync_h2
@@ -1861,7 +1633,7 @@ class Backend(QObject):
         the playhead position and the requested scope (single/playhead_behind/
         playhead_ahead/all). Each spline gets its own segment list computed
         independently so tools with different keyframe layouts all work correctly."""
-        self._do_apply(scope=scope)
+        self._request_apply(scope)
 
     @Slot(bool)
     def set_global_hotkey_enabled(self, enabled: bool):
@@ -2054,19 +1826,24 @@ class Backend(QObject):
 
     # ── Apply ─────────────────────────────────────────────────────────────────
 
+    def _request_apply(self, scope, key=None):
+        self._auto_timer.stop()
+        snapshot = _ApplySnapshot(self)
+        self._worker.submit(lambda: snapshot._do_apply(scope), key=key)
+
     @Slot()
     def apply_curve(self):
-        self._do_apply(scope="single")
+        self._request_apply("single")
 
     @Slot()
     def apply_curve_selected(self):
         """Apply to all selected nodes from the comp scan, or active tool if none selected."""
-        self._do_apply(scope="selected")
+        self._request_apply("selected")
 
     # Keep old name as alias so any existing connections don't break
     @Slot()
     def apply_curve_all(self):
-        self._do_apply(scope="selected")
+        self._request_apply("selected")
 
     @Slot(bool)
     def set_squash_stretch_enabled(self, enabled: bool):
@@ -2123,54 +1900,23 @@ class Backend(QObject):
 
     @Slot()
     def undo_resolve(self):
-        """Forward Ctrl+Z from MFlow window to Resolve's comp undo.
-        Tries self._comp first; falls back to fu.GetCurrentComp() if that
-        fails (covers the brief window after watcher disconnect before reconnect)."""
-        if self._comp:
-            try:
-                self._comp.Undo()
-                log.debug("[Undo] comp.Undo() OK")
-                return
-            except Exception as e:
-                log.debug("[Undo] comp.Undo() failed (%s) — trying fu fallback", e)
-        # Fallback: ask Fusion for the current comp directly
-        if self._fu:
-            try:
-                comp = self._fu.GetCurrentComp()
-                if comp:
-                    comp.Undo()
-                    log.debug("[Undo] comp.Undo() via fu.GetCurrentComp() OK")
-                    self._comp = comp   # opportunistically refresh stale ref
-            except Exception as e:
-                log.debug("[Undo] fu fallback Undo failed: %s", e)
+        """Forward Ctrl+Z from MFlow's window to the comp in Resolve."""
+        self._worker.submit(lambda: self._history_job("Undo"))
 
     @Slot()
     def redo_resolve(self):
-        """Forward Ctrl+Shift+Z from MFlow window to Resolve's comp redo."""
-        if self._comp:
-            try:
-                self._comp.Redo()
-                log.debug("[Redo] comp.Redo() OK")
-                return
-            except Exception as e:
-                log.debug("[Redo] comp.Redo() failed (%s) — trying fu fallback", e)
-        if self._fu:
-            try:
-                comp = self._fu.GetCurrentComp()
-                if comp:
-                    comp.Redo()
-                    log.debug("[Redo] comp.Redo() via fu.GetCurrentComp() OK")
-                    self._comp = comp
-            except Exception as e:
-                log.debug("[Redo] fu fallback Redo failed: %s", e)
+        self._worker.submit(lambda: self._history_job("Redo"))
 
-    def _do_apply(self, all_inputs=None, scope="single"):
-        # Legacy call from auto-apply timer passes all_inputs bool — normalise
-        if all_inputs is True:
-            scope = "selected"
-        elif all_inputs is False:
-            scope = "single"
+    def _history_job(self, action):
+        try:
+            comp = self._comp or (self._fu.GetCurrentComp() if self._fu else None)
+            if comp:
+                getattr(comp, action)()
+        except Exception as e:
+            log.debug("[%s] failed: %s", action, e)
 
+    def _do_apply(self, scope="single"):
+        """Worker job. `self` is an _ApplySnapshot, not the Backend."""
         if self._comp is None:
             self.apply_done.emit(False, "Not connected to Resolve")
             return
@@ -2207,10 +1953,7 @@ class Backend(QObject):
             # Multi-node: use everything the user selected in the comp scan
             for tool_name, inp_dict in self._sel_tools.items():
                 try:
-                    tool_list = self._comp.GetToolList(False)
-                    tool_obj = next(
-                        (t for t in tool_list.values() if t.Name == tool_name), None
-                    ) if tool_list else None
+                    tool_obj = self._comp.FindTool(tool_name)
                     if tool_obj and inp_dict:
                         work_items.append((tool_obj, inp_dict))
                 except Exception:
@@ -2223,12 +1966,12 @@ class Backend(QObject):
             try:
                 tool = self._comp.ActiveTool
             except Exception:
-                self.apply_done.emit(False, "Could not read active tool")
+                self.apply_done.emit(False, "Could not read the active tool — is Resolve still open?")
                 return
             if not tool:
                 self.apply_done.emit(False, "No tool selected in Fusion")
                 return
-            all_inp = self._watcher._animated_inputs(tool)
+            all_inp = run_op("tool_inputs", tool)
             if not all_inp:
                 self.apply_done.emit(False, "No animated inputs found on this tool")
                 return
@@ -2355,6 +2098,8 @@ class Backend(QObject):
         except Exception as e:
             try: self._comp.Unlock(); self._comp.EndUndo(True)
             except Exception: pass
+            if isinstance(e, HostGone):
+                self._owner._apply_interrupted = True
             self.apply_done.emit(False, f"Exception: {e}")
             return
 

@@ -4,42 +4,23 @@ Run: python main.py
 """
 import sys, os, json, traceback, logging, faulthandler, glob, time
 
-# ── Multiprocessing child detection ──────────────────────────────────────────
-# On Windows, the "spawn" start method (used by core.resolve_connection's
-# probe_resolve_connection) always re-executes this file in the child
-# process to rebuild enough of the namespace to unpickle the target
-# function — this happens regardless of the if __name__=="__main__" guard
-# further down, which only skips re-running main(), not this module's
-# top-level statements.
-#
-# IMPORTANT: multiprocessing.parent_process() is NOT usable here — it's
-# only populated by BaseProcess._bootstrap(), which runs AFTER
-# multiprocessing.spawn.prepare() has already re-executed this file via
-# runpy.run_path(main_path, run_name="__mp_main__"). At the point this
-# module-level code runs in the child, parent_process() still reports None,
-# so a check based on it silently never triggers — confirmed the hard way:
-# every probe kept opening its own handle onto the shared mflow.log and
-# crash.log (crash.log in "w" mode, truncating it) despite that earlier
-# guard, because it always evaluated to "not a child" even inside a child.
-#
-# __name__ == "__mp_main__" is set synchronously by that same run_path()
-# call, before a single line of this module executes — this is the
-# officially correct signal for exactly this situation.
-_IS_MP_CHILD = (__name__ == "__mp_main__")
+# The Fusion host (core/fusion_host.py) is this same program started with a
+# flag, so that it also works from a PyInstaller build. It must not load Qt.
+_IS_HOST = "--fusion-host" in sys.argv
 
-# ── Session id: shared with any spawned probe child via env var ──────────────
+# ── Session id: shared with the Fusion host via env var ──────────────
 _LOG_DIR = os.path.join(os.path.expanduser("~"), ".mflow")
 _SESSIONS_DIR = os.path.join(_LOG_DIR, "sessions")
 os.makedirs(_SESSIONS_DIR, exist_ok=True)
 
-if _IS_MP_CHILD:
+if _IS_HOST:
     _SESSION_ID = os.environ.get("MFLOW_SESSION_ID") or f"unknown_{os.getpid()}"
 else:
     _SESSION_ID = f"{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     os.environ["MFLOW_SESSION_ID"] = _SESSION_ID
 
 _MAX_SESSION_FILES = 20
-_MAX_PROBE_FILES = 20
+_MAX_HOST_FILES = 20
 _MAX_CRASH_FILES = 10
 _LOG_ROTATE_BYTES = 5_000_000
 _LOG_ROTATE_BACKUPS = 5
@@ -58,7 +39,7 @@ def _prune_old_files(directory, pattern, keep):
 
 # ── Faulthandler: catches C++ crashes (WebEngine, Resolve DLL) ───────────────
 _CRASH_LOG = os.path.join(_LOG_DIR, f"crash_{_SESSION_ID}.log")
-if not _IS_MP_CHILD:
+if not _IS_HOST:
     _prune_old_files(_LOG_DIR, "crash_*.log", _MAX_CRASH_FILES - 1)
     _crash_f = open(_CRASH_LOG, "w", encoding="utf-8")
     faulthandler.enable(_crash_f)
@@ -79,40 +60,40 @@ class _SessionIdFilter(logging.Filter):
         record.session_id = _SESSION_ID
         return True
 
-if _IS_MP_CHILD:
+if _IS_HOST:
     # Never opens mflow.log directly — a shared handle across processes was
     # the direct cause of a prior logging-corruption crash. Own file, keyed
     # by PID, tagged with the parent's session id for correlation.
-    _PROBE_LOG_PATH = os.path.join(_LOG_DIR, f"probe_{os.getpid()}.log")
+    _HOST_LOG_PATH = os.path.join(_LOG_DIR, f"host_{os.getpid()}.log")
     _handlers = [
-        logging.FileHandler(_PROBE_LOG_PATH, encoding="utf-8"),
-        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(_HOST_LOG_PATH, encoding="utf-8"),
     ]
 else:
     from logging.handlers import RotatingFileHandler
     _prune_old_files(_SESSIONS_DIR, "session_*.log", _MAX_SESSION_FILES - 1)
-    _prune_old_files(_LOG_DIR, "probe_*.log", _MAX_PROBE_FILES)
+    _prune_old_files(_LOG_DIR, "host_*.log", _MAX_HOST_FILES)
     _handlers = [
         RotatingFileHandler(_LOG_PATH, maxBytes=_LOG_ROTATE_BYTES,
                              backupCount=_LOG_ROTATE_BACKUPS, encoding="utf-8"),
         logging.FileHandler(_SESSION_LOG_PATH, encoding="utf-8"),
-        logging.StreamHandler(sys.stdout),
     ]
+
+# stdout is None under pythonw, and is the message pipe in the host.
+if sys.stdout is not None and not _IS_HOST:
+    _handlers.append(logging.StreamHandler(sys.stdout))
 
 for _h in _handlers:
     _h.addFilter(_SessionIdFilter())
 
 logging.basicConfig(level=logging.DEBUG, format=_LOG_FORMAT, handlers=_handlers, force=True)
 log = logging.getLogger("mflow")
-if not _IS_MP_CHILD:
+if not _IS_HOST:
     log.info("=== SESSION START sid=%s — Python %s — %s — session_log=%s ===",
               _SESSION_ID, sys.version.split()[0], sys.platform, _SESSION_LOG_PATH)
 
 # ── Make uncaught exceptions visible instead of silently closing ──────────────
 def _excepthook(exc_type, exc_value, exc_tb):
     log.error("Uncaught exception:\n%s", "".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
-    if sys.platform == "win32":
-        input("\nPress Enter to close...")
 sys.excepthook = _excepthook
 
 # ── Path setup ────────────────────────────────────────────────────────────────
@@ -146,6 +127,10 @@ def _setup_env():
 
 _setup_env()
 
+if _IS_HOST:
+    from core.fusion_host import main as _host_main
+    _host_main()
+
 try:
     from PySide6.QtWidgets import QApplication, QMainWindow
     from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -156,8 +141,6 @@ try:
 except ImportError as e:
     log.error("PySide6 not installed: %s", e)
     log.error("Run: pip install PySide6")
-    if sys.platform == "win32":
-        input("\nPySide6 not found. Run install.py first. Press Enter...")
     sys.exit(1)
 
 APP_HTML = os.path.join(HERE, "ui", "app.html")
@@ -562,10 +545,11 @@ class MFlowWindow(QMainWindow):
         except Exception as e:
             log.warning("[Close-PY] _unregister_global_hotkey failed (ignored): %s", e)
         try:
-            if hasattr(self, '_backend') and self._backend is not None and self._backend._watcher:
-                self._backend._watcher.stop()
+            self.hide()
+            if getattr(self, "_backend", None) is not None:
+                self._backend.shutdown()
         except Exception as e:
-            log.warning("[Close-PY] watcher.stop() failed (ignored): %s", e)
+            log.warning("[Close-PY] shutdown() failed (ignored): %s", e)
         try:
             super().closeEvent(event)
         except Exception as e:
@@ -586,7 +570,8 @@ def main():
     # GPU acceleration: disable if user set gpu_acceleration=false in settings
     # Prevents WebEngine freezes on Nvidia+Optimus and some AMD setups
     try:
-        with open(os.path.join(_LOG_DIR, "..", "MFlow", "settings.json"), encoding="utf-8") as _sf:
+        from core.platform_config import settings_file
+        with open(settings_file(), encoding="utf-8") as _sf:
             _gpu = json.load(_sf).get("gpu_acceleration", True)
     except Exception:
         _gpu = True
@@ -612,45 +597,11 @@ def main():
 
     app = QApplication(sys.argv)
     app.setApplicationName("MFlow")
-    app.setApplicationVersion("2.6.1")
+    app.setApplicationVersion("2.7.0-fork.1")
     app.setWindowIcon(QIcon(_resource("MFlow.ico")))
 
-    comp = None
     try:
-        from core.resolve_connection import (probe_resolve_connection,
-                                              get_resolve_with_timeout, get_comp_with_timeout)
-        from core.platform_config import settings_file
-        custom = ""
-        try:
-            with open(settings_file(), encoding="utf-8") as f:
-                custom = json.load(f).get("dvr_path", "")
-        except Exception:
-            pass
-        # Two layers of defense against a hung Resolve scripting bridge:
-        #  1. probe_resolve_connection() tests the waters in a genuinely
-        #     separate OS process first — if IT hangs, it gets forcibly
-        #     killed, which is guaranteed to work regardless of what's
-        #     stuck inside (unlike a thread timeout — see that function's
-        #     docstring for why a thread-based guard alone isn't enough).
-        #  2. Only once the probe confirms Resolve is currently responsive
-        #     do we attempt the real connection, still under the
-        #     thread-based timeout as a secondary safety net for the small
-        #     window between the probe and this call.
-        resolve = None
-        if probe_resolve_connection(custom, timeout=6.0):
-            resolve = get_resolve_with_timeout(custom, timeout=6.0)
-        if resolve:
-            comp = get_comp_with_timeout(resolve, timeout=4.0)
-            log.info("Connected to Resolve")
-        else:
-            resolve = None
-            log.info("Resolve not found or unresponsive — running standalone")
-    except Exception as e:
-        log.warning("Resolve connection error: %s", e)
-        resolve = None
-
-    try:
-        win = MFlowWindow(comp=comp, resolve=resolve)
+        win = MFlowWindow()   # connects to Resolve in the background
         win.show()
 
         def _on_app_state_changed(state):
@@ -676,19 +627,8 @@ def main():
         sys.exit(code)
     except Exception as e:
         log.error("Fatal error in MFlowWindow: %s", e, exc_info=True)
-        if sys.platform == "win32":
-            input("\nFatal error. Check ~/.mflow/mflow.log. Press Enter...")
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    # REQUIRED for multiprocessing (used by core.resolve_connection's
-    # probe_resolve_connection) to work correctly once this is packaged as
-    # a PyInstaller executable. Without this, a frozen exe spawning a new
-    # "spawn"-context process can re-execute the entire app from the top in
-    # the child instead of just running the probe worker — the same class
-    # of fork-bomb bug already hit and fixed once before in MPaste. Must be
-    # the very first thing that runs, before any other code.
-    import multiprocessing
-    multiprocessing.freeze_support()
     main()

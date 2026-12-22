@@ -1121,7 +1121,7 @@ def bake_steps(t0, v0, t1, v1, fps, n_steps=8, from_start=False):
     make Fusion's bezier interpolation draw a fine staircase-of-ramps
     instead of true flat plateaus with hard jumps.
     """
-    n = max(1, round((t1 - t0) * fps))
+    n = max(1, round(t1 - t0))   # t0/t1 are frames, not seconds
     result = []
     for i in range(n + 1):
         tn = i / n
@@ -1325,7 +1325,7 @@ def apply_overframe(spline, h1: list, h2: list, of_points: list, kf_from: int = 
 
 def _labs_bake_easing(t0, v0, t1, v1, fps, p):
     h1 = p.get("h1", [0.42, 0.0]); h2 = p.get("h2", [0.58, 1.0])
-    n = max(1, round((t1 - t0) * fps))
+    n = max(1, round(t1 - t0))   # t0/t1 are frames, not seconds
     return [(t0 + i/n*(t1-t0), v0 + (v1-v0)*eval_bezier(i/n, h1, h2)) for i in range(n+1)]
 
 _LABS_DISPATCH = {
