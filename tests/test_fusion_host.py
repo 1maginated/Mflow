@@ -93,6 +93,27 @@ class HostTest(unittest.TestCase):
             old.GetAttrs()
 
     @off_main
+    def test_no_host_is_started_once_mflow_is_closing(self):
+        self.client.shut_down()
+        with self.assertRaises(HostGone):
+            self.client.connect()
+        self.assertFalse(self.client.alive)
+
+    @off_main
+    def test_a_host_stuck_connecting_ends_without_mflow(self):
+        code = ("import sys, time; sys.path[:0] = sys.argv[1:3]\n"
+                "import fake_resolve\n"
+                "from core import fusion_host, resolve_connection\n"
+                "fusion_host.CONNECT_LIMIT_S = 1\n"
+                "resolve_connection.get_resolve = lambda *a: fake_resolve._sleep_ms(30000)\n"
+                "fusion_host.main()")
+        client = FusionClient([sys.executable, "-c", code, HERE, os.path.dirname(HERE)])
+        self.addCleanup(client.kill)
+        t0 = time.monotonic()
+        self.assertIsNone(client.connect())
+        self.assertLess(time.monotonic() - t0, 10)
+
+    @off_main
     def test_objects_are_released(self):
         comp = self.comp()
         for _ in range(50):
@@ -117,7 +138,7 @@ class HostTest(unittest.TestCase):
 
     def test_vanished_client_leaves_nothing_locked(self):
         resolve = fake_resolve.FakeResolve()
-        host = Host(lambda path: resolve)
+        host = Host(lambda path, uuid: resolve)
         comp = resolve._fusion.CurrentComp
         h = host._encode(comp)
         host.handle("call", h.id, "Lock", (), {})

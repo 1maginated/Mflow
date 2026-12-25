@@ -174,11 +174,21 @@ def _resolve_pids_win() -> list:
     return pids
 
 
-def resolve_running():
-    """True/False, or None when it can't be determined."""
+def resolve_running(pid=None):
+    """True/False, or None when it can't be determined. With a pid: is that
+    particular Resolve still there, as opposed to one opened since?"""
     try:
         if _PLAT == "Windows":
-            return bool(_resolve_pids_win())
+            pids = _resolve_pids_win()
+            return bool(pids) if pid is None else pid in pids
+        if pid is not None:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                pass
+            return True
         import subprocess
         pattern = ["-f", "DaVinci Resolve"] if _PLAT == "Darwin" else ["-if", "resolve"]
         return subprocess.run(["pgrep", *pattern], capture_output=True, timeout=1.5).returncode == 0

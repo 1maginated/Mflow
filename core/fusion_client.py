@@ -45,6 +45,7 @@ class FusionClient:
         self._proc = None
         self._lock = threading.Lock()
         self._released = []
+        self._shut_down = False
 
     @property
     def alive(self):
@@ -52,6 +53,8 @@ class FusionClient:
         return proc is not None and proc.poll() is None
 
     def start(self):
+        if self._shut_down:
+            raise HostGone("MFlow is closing")
         if self.alive:
             return
         self._released = []
@@ -67,6 +70,10 @@ class FusionClient:
         if proc is not None and proc.poll() is None:
             log.info("[Host] Stopping Fusion host (pid %d)", proc.pid)
             proc.kill()
+
+    def shut_down(self):
+        """Never start a host again, whatever job is still running."""
+        self._shut_down = True
 
     def close(self, timeout=2.0):
         """Let the host finish its current request and exit; kill it if it
@@ -97,15 +104,16 @@ class FusionClient:
             raise FusionError(value)
         return self._wrap(value, proc)
 
-    def connect(self, custom_path="", timeout=15.0):
-        """The Resolve object, or None. Bounded: a host that is stuck in the
-        handshake is killed after `timeout` seconds."""
+    def connect(self, custom_path="", uuid="", timeout=15.0):
+        """The Resolve object, or None. `uuid` picks one Resolve, see
+        core/script_server.py. Bounded: a host that is stuck in the handshake
+        is killed after `timeout` seconds."""
         self.start()
         timer = threading.Timer(timeout, self.kill)
         timer.daemon = True
         timer.start()
         try:
-            return self.request("connect", custom_path)
+            return self.request("connect", custom_path, uuid)
         except HostGone:
             log.warning("[Host] No answer from Resolve within %.0fs", timeout)
             return None

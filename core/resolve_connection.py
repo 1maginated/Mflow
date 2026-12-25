@@ -4,8 +4,8 @@ Finding and opening the scripting connection to DaVinci Resolve.
 get_resolve() runs in the Fusion host process (core/fusion_host.py), never in
 the UI process: fusionscript blocks the whole interpreter while it waits.
 """
-import importlib, importlib.util, os, sys, time, logging
-from core.platform_config import resolve_module_paths, fusionscript_path
+import importlib, importlib.machinery, importlib.util, os, sys, time, logging
+from core.platform_config import resolve_module_paths, fusionscript_path, resolve_running
 
 
 def _diagnose_scriptapp_failure(log, dvr_module, fsp):
@@ -46,20 +46,9 @@ def _diagnose_scriptapp_failure(log, dvr_module, fsp):
         log.warning("[get_resolve] env %s = %s", var, os.environ.get(var, "(unset)"))
 
     try:
-        if sys.platform == "win32":
-            import subprocess
-            out = subprocess.run(
-                ["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/FO", "CSV", "/NH"],
-                capture_output=True, text=True, timeout=5,
-            )
-            running = "Resolve.exe" in (out.stdout or "")
-            log.warning("[get_resolve] Resolve.exe process running: %s", running)
-            if running:
-                log.warning("[get_resolve] tasklist output: %s", out.stdout.strip())
-        else:
-            log.warning("[get_resolve] Process-running check skipped (non-Windows)")
+        log.warning("[get_resolve] Resolve process running: %s", resolve_running())
     except Exception as e:
-        log.warning("[get_resolve] Could not check Resolve.exe process list: %s", e)
+        log.warning("[get_resolve] Could not check for a Resolve process: %s", e)
 
     # NOTE: deliberately NOT retrying scriptapp() here. The very first call
     # already measured ~4s to return None (see the [get_resolve] duration
@@ -76,9 +65,17 @@ def _diagnose_scriptapp_failure(log, dvr_module, fsp):
     log.warning("[get_resolve] ── Diagnostics end ────────────────────────")
 
 
-def get_resolve(custom_path: str = ""):
+def _scriptapp(module, uuid):
+    if uuid:
+        return module.scriptapp("Resolve", "127.0.0.1", 5.0, uuid)
+    return module.scriptapp("Resolve")
+
+
+def get_resolve(custom_path: str = "", uuid: str = ""):
     """
     Obtain the Resolve scripting object, handling multiple-Python-version conflicts.
+    uuid selects one Resolve (core/script_server.py); without it fusionscript
+    takes the first one it is told about, which may be long gone.
     Strips Microsoft Store App Execution Aliases from PATH, clears stale imports,
     adds Resolve DLL directory before importing.
     """
@@ -128,7 +125,7 @@ def get_resolve(custom_path: str = ""):
         _dvr_ref = _dvr
         log.info("[get_resolve] DaVinciResolveScript imported OK")
         _t0 = time.monotonic()
-        r = _dvr.scriptapp("Resolve")
+        r = _scriptapp(_dvr, uuid)
         _elapsed = time.monotonic() - _t0
         if r:
             log.info("[get_resolve] scriptapp('Resolve') returned object in %.2fs — connected", _elapsed)
@@ -144,20 +141,22 @@ def get_resolve(custom_path: str = ""):
         log.error("[get_resolve] Unexpected error importing DaVinciResolveScript: %s", e,
                   exc_info=True)
 
-    # Method 2: fusionscript DLL direct load
+    # Method 2: load fusionscript directly. Only when the module above is
+    # missing: it does the same thing, so it would only fail again, slowly.
     fsp = fusionscript_path()
     log.info("[get_resolve] fusionscript path: %s", fsp or "(not found)")
-    if fsp:
+    if fsp and _dvr_ref is None:
         try:
-            spec = importlib.util.spec_from_file_location("fusionscript", fsp)
-            if spec and spec.loader:
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                r = mod.scriptapp("Resolve")
-                if r:
-                    log.info("[get_resolve] fusionscript fallback succeeded")
-                    return r
-                log.warning("[get_resolve] fusionscript.scriptapp('Resolve') returned None")
+            # Python doesn't recognise .dll as an extension module by itself.
+            loader = importlib.machinery.ExtensionFileLoader("fusionscript", fsp)
+            spec = importlib.util.spec_from_file_location("fusionscript", fsp, loader=loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            r = _scriptapp(mod, uuid)
+            if r:
+                log.info("[get_resolve] fusionscript fallback succeeded")
+                return r
+            log.warning("[get_resolve] fusionscript.scriptapp('Resolve') returned None")
         except Exception as e:
             log.warning("[get_resolve] fusionscript fallback failed: %s", e)
 

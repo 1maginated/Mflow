@@ -11,6 +11,7 @@ Protocol: length-prefixed pickles over stdin/stdout, one reply per request.
 Native objects never cross the pipe. They are kept in a table here and the
 client gets a Handle to refer to them by.
 """
+import faulthandler
 import os
 import pickle
 import struct
@@ -18,6 +19,11 @@ import sys
 import types
 
 HOST_FLAG = "--fusion-host"
+
+# MFlow kills a host that takes 15 s to connect. If MFlow itself is gone by
+# then, the host has to end on its own: a handshake with a dead Resolve never
+# returns, and nothing written in Python runs while it waits.
+CONNECT_LIMIT_S = 20
 
 _PLAIN = (type(None), bool, int, float, str, bytes)
 _METHODS = (types.FunctionType, types.MethodType, types.BuiltinFunctionType)
@@ -68,7 +74,7 @@ def _is_method(value):
 
 class Host:
     def __init__(self, connect):
-        self._connect = connect      # connect(custom_path) -> resolve or None
+        self._connect = connect      # connect(custom_path, uuid) -> resolve or None
         self._objects = {}
         self._next_id = 1
         self._locked = {}            # handle id -> Lock() calls not yet undone
@@ -173,7 +179,16 @@ def main():
     os.dup2(devnull, 1)
 
     from core.resolve_connection import get_resolve
-    serve(Host(get_resolve), stream_in, stream_out)
+    trace = open(os.devnull, "w")
+
+    def connect(*args):
+        faulthandler.dump_traceback_later(CONNECT_LIMIT_S, exit=True, file=trace)
+        try:
+            return get_resolve(*args)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+
+    serve(Host(connect), stream_in, stream_out)
     # Skip interpreter teardown: unloading fusionscript with a dead Resolve on
     # the other end can hang.
     sys.stderr and sys.stderr.flush()

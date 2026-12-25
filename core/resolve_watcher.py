@@ -38,9 +38,14 @@ class ResolveWatcher(QObject):
     RESCAN_DELAY_MS = 2500
     # A call this long with no Resolve process behind it will never return.
     STUCK_S = 5.0
+    ALIVE_CHECK_S = 3.0
 
-    def __init__(self, comp, fu, worker, client=None, parent=None):
+    def __init__(self, comp, fu, worker, client=None, pid=None, parent=None):
+        """pid: the Resolve this comp belongs to. Without it a Resolve that was
+        closed and reopened looks as if it had been running all along."""
         super().__init__(parent)
+        self.lost = False
+        self._pid = pid
         self._comp = comp
         self._fu = fu
         self._worker = worker
@@ -121,21 +126,26 @@ class ResolveWatcher(QObject):
         if self._client is None:
             return
         _, seconds = self._worker.running_for()
-        if seconds > self.STUCK_S and resolve_running() is False:
+        if seconds > self.STUCK_S and resolve_running(self._pid) is False:
             log.warning("[Watcher] Resolve is gone with a call pending — stopping the host")
             self._client.kill()
 
     # ── worker thread ─────────────────────────────────────────────────────────
+
+    def _check_alive(self):
+        """Objects of a closed Resolve don't raise, they just answer None."""
+        now = time.perf_counter()
+        if now - self._last_alive_check > self.ALIVE_CHECK_S:
+            self._last_alive_check = now
+            if resolve_running(self._pid) is False:
+                raise HostGone("Resolve was closed")
 
     def _poll_job(self):
         if self._stopped:
             return
         t0 = time.perf_counter()
         try:
-            if t0 - self._last_alive_check > 3.0:
-                self._last_alive_check = t0
-                if resolve_running() is False:
-                    raise HostGone("Resolve is not running")
+            self._check_alive()
             active, name, undo = run_op("poll_state", self._comp)
             self._fails = 0
             edited = self._last_undo is not None and undo != self._last_undo
@@ -161,11 +171,13 @@ class ResolveWatcher(QObject):
             self._log_slow("poll", t0)
 
     def _comp_job(self):
-        """Has the user opened a different comp in Resolve?"""
+        """Has the user opened a different comp in Resolve? Also runs while
+        MFlow is in the background, so this is what notices a closed Resolve."""
         if self._stopped:
             return
         t0 = time.perf_counter()
         try:
+            self._check_alive()
             if self._comp_fp is None:
                 self._comp_fp = self._fingerprint(self._comp)
             current = self._fu.GetCurrentComp()
@@ -174,8 +186,8 @@ class ResolveWatcher(QObject):
                 log.debug("[Watcher] Comp changed: '%s' → '%s'", self._comp_fp, fp)
                 self._comp_fp = fp
                 self.comp_changed.emit(current)
-        except HostGone:
-            pass  # the poll job reports it
+        except HostGone as e:
+            self._lost(str(e))
         except Exception as e:
             log.debug("[Watcher] Comp check failed: %s", e)
         finally:
@@ -210,7 +222,7 @@ class ResolveWatcher(QObject):
     def _lost(self, why):
         if self._stopped:
             return
-        self._stopped = True
+        self._stopped = self.lost = True
         log.warning("[Watcher] Connection lost: %s", why)
         self.disconnected.emit()
 

@@ -3,6 +3,28 @@
 Based on MaaruAx/MFlow `167f6a7`. Copyright of the original stays with its author; everything is AGPL-3.0.
 Changes were written with the help of an AI assistant (Claude).
 
+## 2.7.0-fork.2 (2026-12-25)
+
+**MFlow finds Resolve again after Resolve was closed and reopened.** Programs started from inside
+Resolve can inherit its network sockets. If one is still open when Resolve closes or crashes (MFlow
+itself, or a plug-in's preset browser), Blackmagic's script server keeps listing the dead Resolve and
+sends every script to it, even after restarting everything else. MFlow now reads that list itself and
+connects to the Resolve that is really running (`core/script_server.py`).
+
+Also fixed:
+
+- `MFlow.lua` no longer hands Resolve's sockets to MFlow. Its silent-launch script also never compiled,
+  so the menu entry did nothing.
+- A closed Resolve is noticed while MFlow is in the background, and when a new one is already open.
+- While Resolve is still loading, MFlow no longer starts a helper process every 5 seconds.
+- Helper processes that were stuck connecting stayed behind after MFlow was closed.
+- "Export settings" did nothing. Failed exports were reported as successful.
+- Importing settings applied the frame rate, density and playhead options only after a restart.
+- Settings are written atomically, so a crash can't leave a damaged file.
+- Profile names such as `A:B` or `..` broke saving or wrote outside the profiles folder.
+- Loading `fusionscript` directly, the fallback for a missing scripting module, never worked on Windows.
+- Python 3.13 and 3.14 are found. Routine messages are no longer logged as warnings.
+
 ## 2.7.0-fork.1 (2026-12-22)
 
 **The window no longer freezes while Resolve is busy.** Resolve's scripting library blocks the whole

@@ -27,7 +27,7 @@ On first load, if profiles.json is still in the old v1 shape
 per-file layout and the original is preserved untouched as
 profiles.legacy.json (never deleted) so nothing is ever lost mid-migration.
 """
-import json, os, shutil, copy, logging, tempfile
+import json, os, re, shutil, copy, logging, tempfile
 from core.platform_config import profiles_index_file, profiles_dir, builtin_presets_dir
 
 log = logging.getLogger("mflow")
@@ -92,14 +92,28 @@ def load_builtin(library):
 _EMPTY_INDEX = {"version": 2, "active": "Default", "profiles": ["Default"], "seeded_defaults": False}
 
 
+def _file_name(name):
+    """name as a single file or folder name: "A/B" -> "A%2FB", ".." -> "%2E%2E".
+    Names that are fine already stay as they are."""
+    name = str(name)
+    bad = r'[<>:"/\\|?*\x00-\x1f]' if name.strip(". ") else r"."
+    return re.sub(bad, lambda m: f"%{ord(m[0]):02X}", name) or "%"
+
+
 def _profile_dir(name):
-    p = os.path.join(profiles_dir(), name)
+    root = profiles_dir()
+    p = os.path.join(root, _file_name(name))
+    if "/" in name or "\\" in name:
+        # Older versions made "A/B" a folder in a folder. Keep using it.
+        nested = os.path.normpath(os.path.join(root, name))
+        if nested.startswith(os.path.join(root, "")) and os.path.isdir(nested):
+            return nested
     os.makedirs(p, exist_ok=True)
     return p
 
 
 def _mode_file(profile, library):
-    return os.path.join(_profile_dir(profile), f"{library}.json")
+    return os.path.join(_profile_dir(profile), f"{_file_name(library)}.json")
 
 
 def _migrate_legacy(index_path, legacy):

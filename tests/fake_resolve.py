@@ -163,5 +163,5 @@ class Fusion(Native):
 
 if __name__ == "__main__":
     from core import fusion_host, resolve_connection
-    resolve_connection.get_resolve = lambda path="": FakeResolve()
+    resolve_connection.get_resolve = lambda path="", uuid="": FakeResolve()
     fusion_host.main()

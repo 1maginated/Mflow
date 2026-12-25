@@ -597,7 +597,7 @@ def main():
 
     app = QApplication(sys.argv)
     app.setApplicationName("MFlow")
-    app.setApplicationVersion("2.7.0-fork.1")
+    app.setApplicationVersion("2.7.0-fork.2")
     app.setWindowIcon(QIcon(_resource("MFlow.ico")))
 
     try:

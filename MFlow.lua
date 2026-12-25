@@ -81,6 +81,8 @@ end
 if not python_exe and is_win then
     local la = os.getenv("LOCALAPPDATA") or ""
     local candidates = {
+        la .. "\\Programs\\Python\\Python314\\python.exe",
+        la .. "\\Programs\\Python\\Python313\\python.exe",
         la .. "\\Programs\\Python\\Python312\\python.exe",
         la .. "\\Programs\\Python\\Python311\\python.exe",
         la .. "\\Programs\\Python\\Python310\\python.exe",
@@ -108,6 +110,10 @@ end
 -- VBScript, and have cmd.exe's only job be to start that and return
 -- immediately — its own console then exists for a negligible fraction of a
 -- second instead of the multi-second flash a slower/blocking launch causes.
+-- It matters for a second reason: a program started straight from os.execute()
+-- inherits Resolve's network sockets and keeps them open after Resolve closes,
+-- which leaves a dead Resolve on the script server's list. WScript.Shell.Run
+-- passes nothing on.
 if is_win then
     local pyw = python_exe
     if pyw:match("python%.exe$") then
@@ -126,7 +132,7 @@ if is_win then
     end
 
     local function vbs_escape(s)
-        return s:gsub('"', '""')
+        return (s:gsub('"', '""'))
     end
 
     local vbs_path = os.getenv("TEMP") or os.getenv("TMP") or "."
@@ -134,9 +140,12 @@ if is_win then
 
     local vbs = io.open(vbs_path, "w")
     if vbs then
-        local run_cmd = string.format('"%s" "%s"', vbs_escape(python_exe), vbs_escape(main_py))
-        vbs:write('Set MFlowShell = CreateObject("WScript.Shell")\r\n')
-        vbs:write('MFlowShell.Run "' .. run_cmd .. '", 0, False\r\n')
+        -- Escape the finished command, its own quotes included. Escaping only
+        -- the paths gives a script that doesn't compile, and //B hides that.
+        local run_cmd = vbs_escape(string.format('"%s" "%s"', python_exe, main_py))
+        vbs:write('Set MFlowShell = CreateObject("WScript.Shell")\n')
+        vbs:write('MFlowShell.Run "' .. run_cmd .. '", 0, False\n')
+        vbs:write('CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName\n')
         vbs:close()
 
         print("[MFlow] Launching via: " .. python_exe)

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QFileDialog, QApplication
 
 from core.preset_manager  import (load_profiles, save_profiles, add_preset,
                                    delete_preset, new_profile, delete_profile,
-                                   switch_profile, load_builtin, active_presets,
+                                   switch_profile, load_builtin, active_presets, _wj,
                                    reorder_presets as _reorder_presets_lib)
 import logging
 log = logging.getLogger("mflow")
@@ -21,6 +21,7 @@ from core.platform_config import resolve_running
 from core.resolve_connection import get_comp, warmup_fusion_api
 from core.fusion_client   import FusionClient, FusionWorker, HostGone, run_op
 from core.resolve_watcher import ResolveWatcher, comp_address
+from core.script_server   import ScriptServerError, find_resolve
 from core.keyframe_remap  import remap_spline_keys
 from core.curve_engine    import (apply_bezier, apply_baked, apply_steps_kf,
                                    apply_overframe, bake_oscillator,
@@ -121,11 +122,6 @@ def _rj(path):
         with open(path, "r", encoding="utf-8") as f: return json.load(f)
     except Exception: return {}
 
-def _wj(path, data):
-    try:
-        with open(path, "w", encoding="utf-8") as f: json.dump(data, f, indent=2)
-    except Exception: pass
-
 
 class _ApplySnapshot:
     """The Backend's settings as they were when an Apply was requested.
@@ -175,6 +171,7 @@ class Backend(QObject):
         self._win      = window
         self._comp     = comp
         self._resolve  = resolve  # stored from startup or reconnect
+        self._resolve_pid = None  # the Resolve we are connected to, if known
         self._fu       = None    # cached Fusion scripting object
         # Free mode: Resolve injects 'app' directly into MFlow_Free.py at
         # script-launch time (see MFlow_Free.py) — there is no scriptapp()
@@ -332,12 +329,15 @@ class Backend(QObject):
         self._waiting_timer.stop()
         self._auto_timer.stop()
         self._stop_auto_reconnect()
+        if self._client is not None:
+            self._client.shut_down()
+        priority, _ = self._worker.running_for()
         idle = self._worker.stop(timeout=2.0)
         if self._client is None:
             return
         if idle:
             self._client.close()
-        elif resolve_running() is False:
+        elif priority != FusionWorker.USER or resolve_running(self._resolve_pid) is False:
             self._client.kill()
 
     # ── Window control ────────────────────────────────────────────────────────
@@ -493,7 +493,8 @@ class Backend(QObject):
             except Exception:
                 alive = False
             if alive:
-                self._set_conn(True, "Connected (Free)")
+                self._apply_new_comp({"fu": self._fusion_app, "label": "Connected (Free)",
+                                      "comp": self._fusion_app.CurrentComp})
                 return
             log.info("[Connect] Injected Fusion object is stale — trying an external connection")
             self._client = FusionClient()
@@ -520,15 +521,9 @@ class Backend(QObject):
 
     def _connect_job(self, path, fresh):
         try:
-            resolve = None if fresh else self._live_resolve()
-            for attempt in range(1 if not fresh else 3):
-                if resolve is not None or resolve_running() is False:
-                    break
-                if attempt:
-                    time.sleep(2)
-                self._client.close()
-                log.info("[Connect] Attempt %d, module path: %s", attempt + 1, path or "(auto)")
-                resolve = self._client.connect(path)
+            resolve, pid = (None if fresh else self._live_resolve()), self._resolve_pid
+            if resolve is None:
+                resolve, pid = self._open_connection(path, attempts=3 if fresh else 1)
             if resolve is None:
                 self._client.close()
                 self._conn_changed_sig.emit(False, self._not_connected_text())
@@ -542,16 +537,43 @@ class Backend(QObject):
                     comp.EndUndo(True)
                 warmup_fusion_api(comp)
             self._apply_comp_sig.emit({
-                "resolve": resolve, "fu": fu, "comp": comp,
+                "resolve": resolve, "pid": pid, "fu": fu, "comp": comp,
                 "label": self._connection_label(resolve)})
         except Exception as e:
             log.error("[Connect] Failed: %s", e, exc_info=True)
             self._conn_changed_sig.emit(False, f"Connect error: {e}")
 
+    def _open_connection(self, path, attempts):
+        """(resolve, pid) from a new host process, or (None, None)."""
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(2)
+            if resolve_running() is False:
+                break
+            try:
+                target = find_resolve()
+            except ScriptServerError as e:
+                log.info("[Connect] No list from the script server (%s), using the default", e)
+                pid, uuid = None, ""
+            else:
+                if target is None:
+                    log.info("[Connect] Resolve is running but not taking scripts (yet)")
+                    continue
+                pid, uuid = target
+            self._client.close()
+            log.info("[Connect] Attempt %d, Resolve pid %s, module path: %s",
+                     attempt + 1, pid or "(unknown)", path or "(auto)")
+            resolve = self._client.connect(path, uuid)
+            if resolve is not None:
+                return resolve, pid
+        return None, None
+
     def _live_resolve(self):
         """The current Resolve object if it still answers, else None."""
         try:
-            if self._resolve is not None and self._client.alive and self._resolve.GetVersionString():
+            if self._resolve is not None and self._client.alive \
+               and resolve_running(self._resolve_pid) is not False \
+               and self._resolve.GetVersionString():
                 return self._resolve
         except Exception:
             pass
@@ -578,7 +600,10 @@ class Backend(QObject):
 
     def _apply_new_comp(self, conn):
         """UI-thread end of _connect_job and _follow_job."""
+        if "resolve" not in conn and self._client is not None and self._resolve is None:
+            return   # a comp switch that finished after the connection was lost
         self._resolve = conn.get("resolve", self._resolve)
+        self._resolve_pid = conn.get("pid", self._resolve_pid)
         self._fu = conn.get("fu", self._fu)
         comp = conn["comp"]
         if comp is not None:
@@ -586,22 +611,32 @@ class Backend(QObject):
             self._comp = comp
             self._last_comp_scan = {}
             self._sel_tools = {}
-            if self._watcher:
-                self._watcher.stop()
-                self._watcher.deleteLater()
+            self._drop_watcher()
             self._start_watcher()
             self._set_conn(True, conn.get("label") or self._conn_state[1])
             self.list_comps(self._auto_comp)
         else:
+            self._comp = None
+            self._drop_watcher()
             self._set_conn(False, "Resolve found but no active Fusion comp \u2014 "
                                   "open a composition or switch to the Fusion page")
             self._ensure_auto_reconnect()
         if "resolve" in conn:
             self._reconnect_finished()
 
+    def _drop_watcher(self):
+        if self._watcher:
+            self._watcher.stop()
+            self._watcher.deleteLater()
+            self._watcher = None
+
+    def _forget_connection(self):
+        """Nothing that came from a Resolve that is gone may be used again."""
+        self._drop_watcher()
+        self._resolve = self._resolve_pid = self._fu = self._comp = None
+
     def _on_worker_conn_failed(self, ok: bool, msg: str):
-        self._resolve = None
-        self._fu = None
+        self._forget_connection()
         self._set_conn(ok, msg)
         self._ensure_auto_reconnect()
         self._reconnect_finished()
@@ -875,7 +910,8 @@ class Backend(QObject):
             log.warning("[Watcher] Cannot start — comp is None")
             return
         log.info("[Watcher] Starting watcher on comp")
-        self._watcher = ResolveWatcher(self._comp, self._fu, self._worker, self._client, parent=self)
+        self._watcher = ResolveWatcher(self._comp, self._fu, self._worker, self._client,
+                                       pid=self._resolve_pid, parent=self)
         app = QApplication.instance()
         if app is not None and self._js_ready:
             self._watcher.set_focused(
@@ -933,10 +969,9 @@ class Backend(QObject):
 
     @Slot()
     def _on_disconnected(self):
-        if self._reconnecting:
-            return   # the old connection was closed on purpose
-        self._resolve = None
-        self._fu = None
+        if self._reconnecting or self._watcher is None or not self._watcher.lost:
+            return   # closed on purpose, or replaced since
+        self._forget_connection()
         if self._client is not None:
             self._client.kill()
         self._set_conn(False, "Disconnected \u2014 reconnecting\u2026")
@@ -2171,7 +2206,7 @@ class Backend(QObject):
                                     if not callable(get_kf): continue
                                     sd = get_kf()
                                     if isinstance(sd, dict) and len(sd) >= 2:
-                                        log.warning(f"[MFlow] _get_spline: PolyPath → Displacement BezierSpline '{sub_tool.Name}'")
+                                        log.info(f"[MFlow] _get_spline: PolyPath → Displacement BezierSpline '{sub_tool.Name}'")
                                         return sub_tool
                                 except Exception:
                                     continue
@@ -2583,14 +2618,17 @@ class Backend(QObject):
     def get_settings(self):
         return json.dumps(self._settings)
 
+    def _adopt_settings(self, settings):
+        self._fps = float(settings.get("bake_fps", 24))
+        self._bake_density = max(1, int(settings.get("bake_density", 1)))
+        self._use_playhead = bool(settings.get("use_playhead", True))
+        self._precise_playhead = bool(settings.get("precise_playhead", False))
+        self._settings = settings
+        _wj(settings_file(), settings)
+
     @Slot(str)
     def save_settings(self, s_json):
-        self._settings = json.loads(s_json)
-        self._fps = float(self._settings.get("bake_fps", 24))
-        self._bake_density = max(1, int(self._settings.get("bake_density", 1)))
-        self._use_playhead = bool(self._settings.get("use_playhead", True))
-        self._precise_playhead = bool(self._settings.get("precise_playhead", False))
-        _wj(settings_file(), self._settings)
+        self._adopt_settings(json.loads(s_json))
         try:
             self.settings_signal.emit(s_json)
         except Exception as e:
@@ -2647,7 +2685,7 @@ class Backend(QObject):
             base = os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python")
             for exe in glob.glob(os.path.join(base, "Python3*", "python.exe")):
                 _probe(exe)
-            for ver in ("3.12", "3.11", "3.10", "3.9"):
+            for ver in ("3.14", "3.13", "3.12", "3.11", "3.10", "3.9"):
                 try:
                     r = sp.run(["py", f"-{ver}", "-c", "import sys;print(sys.executable)"],
                                capture_output=True, text=True, timeout=5, **_wkw)
@@ -2658,7 +2696,7 @@ class Backend(QObject):
                     pass
         else:
             import shutil
-            for name in ("python3", "python3.13", "python3.12", "python3.11", "python3.10", "python3.9"):
+            for name in ("python3", "python3.14", "python3.13", "python3.12", "python3.11", "python3.10", "python3.9"):
                 exe = shutil.which(name)
                 if exe:
                     _probe(exe)
@@ -2707,11 +2745,10 @@ class Backend(QObject):
             f"MFlow_presets_{self._mode}.json", "JSON (*.json)")
         if not path:
             return
-        try:
-            _wj(path, presets)
+        if _wj(path, presets):
             self.status_changed.emit(f"Presets exported: {path}", "#9ccfd8")
-        except Exception as e:
-            self.status_changed.emit(f"Export failed: {e}", "#eb6f92")
+        else:
+            self.status_changed.emit(f"Export failed: could not write {path}", "#eb6f92")
 
     @Slot()
     def import_presets_dialog(self):
@@ -2725,20 +2762,24 @@ class Backend(QObject):
             if not isinstance(data, list):
                 self.status_changed.emit("Invalid preset file", "#eb6f92")
                 return
-            for p in data:
-                if isinstance(p, dict) and p.get("name"):
-                    self._profiles = add_preset(self._profiles, p)
+            presets = [p for p in data if isinstance(p, dict) and p.get("name")]
+            for p in presets:
+                self._profiles = add_preset(self._profiles, p)
             self.load_library(self._mode)
-            self.status_changed.emit(f"Imported {len(data)} preset(s)", "#9ccfd8")
+            self.status_changed.emit(f"Imported {len(presets)} preset(s)", "#9ccfd8")
         except Exception as e:
             self.status_changed.emit(f"Import failed: {e}", "#eb6f92")
 
+    @Slot()
     def export_settings(self):
         path, _ = QFileDialog.getSaveFileName(
-            None, "Export Settings", "fusionflow-settings.json", "JSON (*.json)")
-        if path:
-            _wj(path, self._settings)
+            None, "Export Settings", "mflow-settings.json", "JSON (*.json)")
+        if not path:
+            return
+        if _wj(path, self._settings):
             self.status_changed.emit("Settings exported", "#9ccfd8")
+        else:
+            self.status_changed.emit(f"Export failed: could not write {path}", "#eb6f92")
 
     @Slot(result=str)
     def import_settings(self):
@@ -2752,10 +2793,14 @@ class Backend(QObject):
         if not path:
             return ""
         d = _rj(path)
-        if not d:
+        try:
+            if not d:
+                raise ValueError("empty or not JSON")
+            self._adopt_settings(d)
+        except (AttributeError, TypeError, ValueError) as e:
+            log.warning("[Settings] Not a settings file: %s (%s)", path, e)
+            self.status_changed.emit("Invalid settings file", "#eb6f92")
             return ""
-        self._settings = d
-        _wj(settings_file(), d)
         try:
             self.settings_signal.emit(json.dumps(d))
         except Exception as e:
@@ -2775,12 +2820,12 @@ class Backend(QObject):
             return
         try:
             data = json.loads(json_data)
-            _wj(path, data)
+            if not _wj(path, data):
+                raise OSError(f"could not write {path}")
             self.status_changed.emit(f"Theme exported: {path}", "#9ccfd8")
         except Exception as e:
             self.status_changed.emit(f"Theme export failed: {e}", "#eb6f92")
 
-    @Slot()
     def _read_theme_file(self, path):
         """Reads a theme JSON directly (not via the shared _rj helper) because
         _rj here returns {} on any read/parse failure — indistinguishable from
@@ -2889,7 +2934,8 @@ class Backend(QObject):
         try:
             data = json.loads(json_data)
             data["name"] = name
-            _wj(path, data)
+            if not _wj(path, data):
+                raise OSError(f"could not write {path}")
             log.info("[Theme] save_theme(%r): wrote %s", name, path)
             self.status_changed.emit(f"Theme saved: {name}", "#9ccfd8")
             self.list_themes()

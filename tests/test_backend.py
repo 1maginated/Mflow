@@ -1,5 +1,6 @@
 """The Backend behind a real page, connected to the fake Resolve."""
 import json, os, sys, tempfile, time, unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
@@ -12,8 +13,14 @@ import fake_resolve
 from core import fusion_client
 fusion_client._host_command = lambda: [sys.executable, os.path.join(HERE, "fake_resolve.py")]
 import core.resolve_watcher, ui.backend
+from core.script_server import ResolveHost
+RESOLVE = {"pid": 1, "listed": True}               # don't look for the real one
 for module in (core.resolve_watcher, ui.backend):
-    module.resolve_running = lambda: True          # don't look for the real one
+    module.resolve_running = lambda pid=None: \
+        RESOLVE["pid"] is not None and pid in (None, RESOLVE["pid"])
+ui.backend.find_resolve = lambda: \
+    ResolveHost(RESOLVE["pid"], "uuid") if RESOLVE["listed"] else None
+core.resolve_watcher.ResolveWatcher.ALIVE_CHECK_S = 0.3
 
 import main
 from PySide6.QtCore import QEventLoop, Qt, QTimer
@@ -96,6 +103,46 @@ class BackendTest(unittest.TestCase):
         self.backend._worker.submit(lambda: written.append(comp.FindTool(spline).GetKeyFrames()))
         spin(300)
         self.assertEqual(written[0][0.0]["RH"], {1: 6.0, 2: 0.0})
+
+    def test_resolve_restarted_while_mflow_stays_open(self):
+        done = []
+        self.backend.apply_done.connect(lambda ok, msg: done.append((ok, msg)))
+        old_host = self.backend._client._proc.pid
+        # In the background, where the user is when they reopen Resolve.
+        self.app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+        RESOLVE.update(pid=2, listed=False)          # a new one, still loading
+        try:
+            self.wait("!$('conn-text').textContent.startsWith('Connected')")
+            self.assertIsNone(self.backend._watcher)
+            self.backend.apply_curve()
+            spin(200)
+            self.assertEqual(done, [(False, "Not connected to Resolve")])
+            spin(5500)                               # at least one retry
+            self.assertFalse(self.backend._client.alive, "nothing to connect to yet")
+            RESOLVE["listed"] = True
+            self.wait("$('conn-text').textContent.startsWith('Connected')", 12)
+        finally:
+            RESOLVE["listed"] = True
+            self.app.applicationStateChanged.emit(Qt.ApplicationState.ApplicationActive)
+        self.assertNotEqual(self.backend._client._proc.pid, old_host)
+        self.assertEqual(self.backend._resolve_pid, 2)
+        self.assertTrue(self.backend._watcher.is_running())
+
+    def test_every_button_reaches_the_backend(self):
+        missing = self.js("""(() => {
+            const used = new Set([...document.documentElement.innerHTML
+                .matchAll(/\\bbackend\\.(\\w+)\\s*\\(/g)].map(m => m[1]));
+            return [...used].filter(n => typeof backend[n] !== 'function').join();
+        })()""")
+        self.assertEqual(missing, "")
+
+    def test_failed_export_is_not_reported_as_success(self):
+        seen = []
+        self.backend.status_changed.connect(lambda msg, _: seen.append(msg))
+        folder = tempfile.mkdtemp()                  # a folder can't be overwritten by a file
+        with mock.patch.object(ui.backend.QFileDialog, "getSaveFileName", lambda *a: (folder, "")):
+            self.backend.export_settings()
+        self.assertTrue(seen[-1].startswith("Export failed"), seen)
 
     def test_switching_comps_by_hand(self):
         seen = []

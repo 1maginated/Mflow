@@ -942,7 +942,7 @@ def apply_bezier(spline, h1: list, h2: list, kf_from: int = 1, kf_to: int = 0) -
             dv = dx if abs(dx) >= abs(dy) else dy
             tbl[ka]["RH"] = {1: h1[0]*dt,         2: h1[1]*dv}
             tbl[kb]["LH"] = {1: (h2[0]-1.0)*dt,   2: (h2[1]-1.0)*dv}
-            log.warning(f"[MFlow] apply_bezier: Point2D seg [{seg_i+1}→{seg_i+2}] t={ta:.1f}→{tb:.1f}"
+            log.info(f"[MFlow] apply_bezier: Point2D seg [{seg_i+1}→{seg_i+2}] t={ta:.1f}→{tb:.1f}"
                   f"  RH_off={h1[0]*dt:.2f}  LH_off={(h2[0]-1.0)*dt:.2f}")
             any_ok = True
             continue
@@ -957,7 +957,7 @@ def apply_bezier(spline, h1: list, h2: list, kf_from: int = 1, kf_to: int = 0) -
         lh_off = (h2[0]-1.0)*dt
         tbl[ka]["RH"] = {1: rh_off, 2: h1[1]*dv}
         tbl[kb]["LH"] = {1: lh_off, 2: (h2[1]-1.0)*dv}
-        log.warning(f"[MFlow] apply_bezier: scalar seg [{seg_i+1}→{seg_i+2}] '{name}'"
+        log.info(f"[MFlow] apply_bezier: scalar seg [{seg_i+1}→{seg_i+2}] '{name}'"
               f"  t={ta:.1f}→{tb:.1f}  v={v0:.3f}→{v1:.3f}"
               f"  RH_off={rh_off:.2f}  LH_off={lh_off:.2f}")
         any_ok = True
@@ -966,7 +966,7 @@ def apply_bezier(spline, h1: list, h2: list, kf_from: int = 1, kf_to: int = 0) -
         return False
 
     ok = _call_set_kf(spline, tbl)
-    log.warning(f"[MFlow] apply_bezier: SetKeyFrames {'OK' if ok else 'FAILED'} on '{name}'"
+    (log.info if ok else log.warning)(f"[MFlow] apply_bezier: SetKeyFrames {'OK' if ok else 'FAILED'} on '{name}'"
           f" range=[{i0+1}→{i1+1}] segs={i1-i0}")
     return ok
 
@@ -1158,11 +1158,11 @@ def apply_steps_kf(spline, t0, v0, t1, v1, n_steps=8, from_start=False) -> bool:
         new_kf[seg_start] = level_v
         new_kf[seg_end - eps] = level_v
     new_kf[t1] = v1
-    log.warning(f"[MFlow] apply_steps_kf: n_steps={n_steps} from_start={from_start}"
+    log.info(f"[MFlow] apply_steps_kf: n_steps={n_steps} from_start={from_start}"
           f"  t={t0:.1f}→{t1:.1f}  v={v0:.3f}→{v1:.3f}  eps={eps:.4f}  kf_count={len(new_kf)}")
     try:
         spline.SetKeyFrames(new_kf)
-        log.warning(f"[MFlow] apply_steps_kf: SetKeyFrames OK — {len(new_kf)} keyframes written")
+        log.info(f"[MFlow] apply_steps_kf: SetKeyFrames OK — {len(new_kf)} keyframes written")
         return True
     except Exception as e:
         log.warning("[MFlow] apply_steps_kf: SetKeyFrames FAILED: %s", e)
@@ -1211,7 +1211,7 @@ def apply_overframe(spline, h1: list, h2: list, of_points: list, kf_from: int = 
         return False
     dv   = v1 - v0
     name = getattr(spline, "Name", "?")
-    log.warning(f"[MFlow] apply_overframe: '{name}'  t={t0:.0f}→{t1:.0f}  "
+    log.info(f"[MFlow] apply_overframe: '{name}'  t={t0:.0f}→{t1:.0f}  "
           f"v={v0:.4f}→{v1:.4f}  okf_pts={len(of_points)}")
 
     def dn_t(tn): return t0 + tn * dt
@@ -1254,7 +1254,7 @@ def apply_overframe(spline, h1: list, h2: list, of_points: list, kf_from: int = 
         tbl[ft_k] = {1: float(fv)}   # {1: value} is the Fusion scalar kf format
 
     ok = _call_set_kf(spline, tbl)
-    log.warning(f"[MFlow] apply_overframe: SetKeyFrames {'OK' if ok else 'FAILED'}"
+    (log.info if ok else log.warning)(f"[MFlow] apply_overframe: SetKeyFrames {'OK' if ok else 'FAILED'}"
           f"  skipped={skipped}/{len(of_points)}")
     if not ok:
         return False
@@ -1309,7 +1309,7 @@ def apply_overframe(spline, h1: list, h2: list, of_points: list, kf_from: int = 
             else:
                 log.warning(f"[MFlow] apply_overframe: LH handle FAILED at frame {ft1s:.1f}")
 
-    log.warning(f"[MFlow] apply_overframe: handles {handles_ok}/{handles_expected}  → DONE")
+    log.info(f"[MFlow] apply_overframe: handles {handles_ok}/{handles_expected}  → DONE")
     return True
 
 
