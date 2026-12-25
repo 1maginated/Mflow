@@ -144,7 +144,9 @@ if is_win then
         -- the paths gives a script that doesn't compile, and //B hides that.
         local run_cmd = vbs_escape(string.format('"%s" "%s"', python_exe, main_py))
         vbs:write('Set MFlowShell = CreateObject("WScript.Shell")\n')
-        vbs:write('MFlowShell.Run "' .. run_cmd .. '", 0, False\n')
+        -- 1 = normal window. With 0 (hidden) Windows also hides the first
+        -- window the program itself opens: MFlow runs, but nobody sees it.
+        vbs:write('MFlowShell.Run "' .. run_cmd .. '", 1, False\n')
         vbs:write('CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName\n')
         vbs:close()
 
